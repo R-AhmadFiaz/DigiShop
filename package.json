@@ -2,17 +2,41 @@
   "name": "digishop",
   "version": "1.0.0",
   "private": true,
-  "description": "DigiShop frontend and backend monorepo",
+  "type": "module",
+  "description": "DigiShop: one Next.js application (frontend and /api/v2 backend)",
   "engines": {
     "node": ">=22.12.0",
     "npm": ">=10"
   },
   "scripts": {
-    "dev": "node scripts/run.cjs dev",
-    "dev:frontend": "node scripts/run.cjs dev:frontend",
-    "dev:backend": "node scripts/run.cjs dev:backend",
-    "build": "node scripts/run.cjs build",
-    "test": "node scripts/run.cjs test",
-    "install": "node scripts/run.cjs install"
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test:server": "node --test tests/server/*.test.mjs",
+    "legacy:install": "node scripts/run.cjs install",
+    "legacy:dev": "node scripts/run.cjs dev",
+    "legacy:dev:frontend": "node scripts/run.cjs dev:frontend",
+    "legacy:dev:backend": "node scripts/run.cjs dev:backend",
+    "legacy:build": "node scripts/run.cjs build",
+    "legacy:test": "node scripts/run.cjs test"
+  },
+  "dependencies": {
+    "bcrypt": "6.0.0",
+    "cloudinary": "2.11.0",
+    "jsonwebtoken": "9.0.3",
+    "mongoose": "9.9.4",
+    "next": "16.5.1",
+    "openai": "7.23.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "@types/bcrypt": "6.0.0",
+    "@types/jsonwebtoken": "9.0.10",
+    "@types/node": "26.2.0",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.9.3"
   }
 }
