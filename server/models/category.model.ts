@@ -1,5 +1,6 @@
 import mongoose, { Types } from "mongoose";
-import { Schema, model } from "mongoose";
+import { Schema } from "mongoose";
+import { model } from "../db/model.ts";
 
 export interface ICategory {
     name: string,

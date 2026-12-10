@@ -1,4 +1,5 @@
-import {Schema, model, Document, Types} from "mongoose";
+import {Schema, Document, Types} from "mongoose";
+import { model } from "../db/model.ts";
 import bcrypt from 'bcrypt'
 import Jwt from "jsonwebtoken";
 import type {SignOptions} from "jsonwebtoken";

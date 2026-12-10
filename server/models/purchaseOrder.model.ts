@@ -1,5 +1,6 @@
 import {automaticReference} from '../utils/references.ts';
-import {Schema, model} from 'mongoose';
+import {Schema} from 'mongoose';
+import { model } from "../db/model.ts";
 
 export const purchaseStates=['DRAFT','CONFIRMED','PARTIALLY_RECEIVED','RECEIVED','CANCELLED'];
 const schema=new Schema({

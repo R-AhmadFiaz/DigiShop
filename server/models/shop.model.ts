@@ -1,4 +1,5 @@
-import { Schema, model, Types } from "mongoose";
+import { Schema, Types } from "mongoose";
+import { model } from "../db/model.ts";
 
 
 interface IShop {

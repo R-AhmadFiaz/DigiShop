@@ -1,4 +1,5 @@
-import {Schema, model} from 'mongoose';
+import {Schema} from 'mongoose';
+import { model } from "../db/model.ts";
 
 export const businessRoles = ['CUSTOMER', 'SUPPLIER', 'COMPANY', 'MANUFACTURER', 'OTHER', 'PARTNER'] as const;
 const schema = new Schema({

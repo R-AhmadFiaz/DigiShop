@@ -1,5 +1,6 @@
 import {automaticReference} from '../utils/references.ts';
-import { Schema, Types, model, Document } from "mongoose";
+import { Schema, Types, Document } from "mongoose";
+import { model } from "../db/model.ts";
 import { timeStamp } from "node:console";
 
 export interface IStockLog extends Document{

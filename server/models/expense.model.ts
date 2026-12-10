@@ -1,5 +1,6 @@
 import {automaticReference} from '../utils/references.ts';
-import {Schema, model} from 'mongoose';
+import {Schema} from 'mongoose';
+import { model } from "../db/model.ts";
 import {apiError} from '../utils/apiError.ts';
 
 const category = new Schema({
