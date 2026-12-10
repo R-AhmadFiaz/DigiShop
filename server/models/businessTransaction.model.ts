@@ -1,5 +1,6 @@
 import {automaticReference} from '../utils/references.ts';
-import {Schema, model} from 'mongoose';
+import {Schema} from 'mongoose';
+import { model } from "../db/model.ts";
 import {apiError} from '../utils/apiError.ts';
 import {balancedPostings} from '../utils/businessAccounting.ts';
 

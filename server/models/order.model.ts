@@ -1,6 +1,7 @@
 import {automaticReference} from '../utils/references.ts';
 import {apiError} from '../utils/apiError.ts';
-import {Schema, model, Document, Types} from 'mongoose'
+import {Schema, Document, Types} from 'mongoose'
+import { model } from "../db/model.ts";
 
 // sub order interface
 

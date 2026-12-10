@@ -1,4 +1,5 @@
-import {Schema, model} from 'mongoose';
+import {Schema} from 'mongoose';
+import { model } from "../db/model.ts";
 
 const brandSchema = new Schema({
     shopId: {type: Schema.Types.ObjectId, ref: 'Shop', required: true, immutable: true},

@@ -1,4 +1,5 @@
-import {Document, Types, Schema, model} from "mongoose";
+import {Document, Types, Schema} from "mongoose";
+import { model } from "../db/model.ts";
 
 export interface IProduct extends Document {
     name: string,

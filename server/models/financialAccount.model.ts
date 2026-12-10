@@ -1,4 +1,5 @@
-import {Schema, model} from 'mongoose';
+import {Schema} from 'mongoose';
+import { model } from "../db/model.ts";
 import {accountKinds} from '../utils/businessAccounting.ts';
 import type {AccountKind} from '../utils/businessAccounting.ts';
 

@@ -1,4 +1,5 @@
-import { Schema, Types, model } from "mongoose";
+import { Schema, Types } from "mongoose";
+import { model } from "../db/model.ts";
 
 export interface ICustomer {
     name: string,
