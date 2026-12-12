@@ -3,7 +3,7 @@ import path from "node:path";
 import { open } from "node:fs/promises";
 import { mkdirSync } from "node:fs";
 import type { Request, Response, NextFunction, UploadedFile } from "../http/types.ts";
-import { single, UploadError } from "../http/upload.ts";
+import { single, UploadError, UPLOAD_TEMP_DIR } from "../http/upload.ts";
 import { apiError } from "../utils/apiError.ts";
 
 const formats: Record<string, string[]> = {
@@ -13,12 +13,12 @@ const formats: Record<string, string[]> = {
 };
 
 // multer's diskStorage created this folder when the module loaded; keep that behavior.
-mkdirSync("./public/temp", { recursive: true });
+mkdirSync(UPLOAD_TEMP_DIR, { recursive: true });
 
 // Same limits as the Express backend: one recording of up to 10 MB plus one short text field.
 export const aiUpload = {
     single: (field: string) => single(field, {
-        destination: "./public/temp",
+        destination: UPLOAD_TEMP_DIR,
         filename: file => `${randomUUID()}${path.extname(file.originalname).toLowerCase()}`,
         limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 1, fieldSize: 4000 },
         fileFilter: file => formats[path.extname(file.originalname).toLowerCase()]?.includes(file.mimetype.split(";")[0]!)

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {formatBalanceChange,formatCustomerDate} from '../src/components/customerActivityFormat.js';
 
+// Paths the Next.js route files under app/api/v2/<area> serve (first-line headers, [param] as :param).
+const apiRoutes=area=>{const out=[];(function walk(dir){for(const e of fs.readdirSync(dir,{withFileTypes:true})){const p=new URL(e.name+(e.isDirectory()?'/':''),dir);if(e.isDirectory())walk(p);else if(e.name==='route.ts')out.push(fs.readFileSync(p,'utf8').split('\n')[0].replace(/\[(\w+)\]/g,':$1'));}})(new URL('../../app/api/v2/'+area+'/',import.meta.url));return out.join('\n');};
 test('customer account workspace keeps reconciled debt and credit with compact filtered activity',()=>{
   const page=fs.readFileSync(new URL('../src/pages/Customers.jsx',import.meta.url),'utf8');
   assert.match(page,/\/accounts\/customers\/'.*\/history/);
@@ -59,9 +61,9 @@ test('Customers dropdown uses the main navigation pattern and keeps legacy servi
 
 test('global customer services are read-only and expose contextual records from the shared activity API',()=>{
   const page=fs.readFileSync(new URL('../src/pages/owner/CustomerServices.jsx',import.meta.url),'utf8');
-  const backend=fs.readFileSync(new URL('../../backend/src/utils/businessAccounts.ts',import.meta.url),'utf8');
-  const controller=fs.readFileSync(new URL('../../backend/src/controllers/businessAccounts.controller.ts',import.meta.url),'utf8');
-  const route=fs.readFileSync(new URL('../../backend/src/routes/businessAccounts.route.ts',import.meta.url),'utf8');
+  const backend=fs.readFileSync(new URL('../../server/utils/businessAccounts.ts',import.meta.url),'utf8');
+  const controller=fs.readFileSync(new URL('../../server/controllers/businessAccounts.controller.ts',import.meta.url),'utf8');
+  const route=apiRoutes('accounts');
   assert.match(page,/accounts\/customers\/activity/);assert.match(page,/payments:\{key:'PAYMENTS'/);assert.match(page,/Filter customer record type/);
   assert.match(page,/INVOICES/);assert.match(page,/REFUNDS/);assert.match(page,/Invoice/);assert.match(page,/filterCustomer/);
   assert.match(page,/coverage.complete/);assert.match(page,/onOpen=/);assert.match(page,/CustomerActivityDetails/);assert.match(page,/Balance change/);assert.match(page,/detailLabel="View"/);assert.match(page,/customer-activity-table/);
@@ -70,9 +72,9 @@ test('global customer services are read-only and expose contextual records from 
 });
 
 test('backend history exposes authoritative source joins, pagination, isolation and duplicate suppression',()=>{
-  const backend=fs.readFileSync(new URL('../../backend/src/utils/businessAccounts.ts',import.meta.url),'utf8');
-  const route=fs.readFileSync(new URL('../../backend/src/routes/businessAccounts.route.ts',import.meta.url),'utf8');
-  const controller=fs.readFileSync(new URL('../../backend/src/controllers/businessAccounts.controller.ts',import.meta.url),'utf8');
+  const backend=fs.readFileSync(new URL('../../server/utils/businessAccounts.ts',import.meta.url),'utf8');
+  const route=apiRoutes('accounts');
+  const controller=fs.readFileSync(new URL('../../server/controllers/businessAccounts.controller.ts',import.meta.url),'utf8');
   assert.match(route,/customers\/:id\/history/);assert.match(controller,/customerHistory/);
   assert.match(backend,/shopId:actor\.shopId,customerId:customer\._id/);
   assert.match(backend,/emittedAdjustmentIds\.has\(String\(row\.adjustmentId\)\)/);

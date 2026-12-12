@@ -1,10 +1,10 @@
-import { single } from "../http/upload.ts";
+import { single, UPLOAD_TEMP_DIR } from "../http/upload.ts";
 import { apiError } from "../utils/apiError.ts";
 
 // Same configuration as the Express backend's multer setup: images only, up to 5 MB,
-// stored temporarily in ./public/temp as "<timestamp>-<original name>".
+// stored temporarily (in UPLOAD_TEMP_DIR; Express used ./public/temp) as "<timestamp>-<original name>".
 const options = {
-  destination: "./public/temp",
+  destination: UPLOAD_TEMP_DIR,
   filename: (file: { originalname: string }) => `${Date.now()}-${file.originalname}`,
   limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (file: { mimetype: string }) =>
