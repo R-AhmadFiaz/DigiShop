@@ -16,13 +16,10 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
+    "test": "npm run test:server && npm run test:frontend",
     "test:server": "node scripts/test-server.cjs",
-    "legacy:install": "node scripts/run.cjs install",
-    "legacy:dev": "node scripts/run.cjs dev",
-    "legacy:dev:frontend": "node scripts/run.cjs dev:frontend",
-    "legacy:dev:backend": "node scripts/run.cjs dev:backend",
-    "legacy:build": "node scripts/run.cjs build",
-    "legacy:test": "node scripts/run.cjs test"
+    "test:frontend": "npm --prefix frontend test",
+    "create-admin": "node scripts/create-admin.mjs"
   },
   "dependencies": {
     "bcrypt": "6.0.0",

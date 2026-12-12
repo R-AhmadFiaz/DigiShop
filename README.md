@@ -1,98 +1,102 @@
 # DigiShop
 
-DigiShop combines the React/Vite frontend and Express/TypeScript backend in one repository. Each application retains its own package manifest, lockfile and dependencies. Application and accounting behavior are unchanged.
+DigiShop is one Next.js 16 application. It serves the React single-page app and the `/api/v2` backend on one origin, and it deploys as a single Node web service with `next start`.
 
-## Requirements and installation
+It replaces the earlier pair: an Express/TypeScript API on Render and a Vite frontend on Vercel. The business logic, Mongoose models, financial and accounting rules and the UI are unchanged. See [docs/NEXTJS_MIGRATION.md](docs/NEXTJS_MIGRATION.md) for the migration report.
 
-Use Node 24 (verified with 24.15.0) and npm 11. Node 22.12+ is declared compatible by the existing frontend documentation; it was not separately verified. No npm workspaces or dependency hoisting are enabled.
+## Layout
 
-```powershell
-cd C:\projects\digishop
-npm install
+```text
+app/
+  [[...slug]]/        every non-API path: the React Router SPA (client-only), as frontend/vercel.json rewrote to index.html
+  api/v2/**/route.ts  106 route files serving the 116 Express endpoints (same paths, methods and responses)
+  layout.tsx          html shell, metadata, Bootstrap + frontend/src/styles.css
+server/
+  models/             22 Mongoose model files (24 models), unchanged from Express
+  controllers/        16 controllers, unchanged from Express apart from import lines
+  middleware/         JWT, shop/subscription, role, admin, rate limiters, uploads
+  utils/              accounting, reporting, references and other shared logic, unchanged
+  http/               the replacements for Express: request/response adapters, CORS, rate limiting, multipart uploads
+  db/                 cached MongoDB connection (MONGO_DB_URI + /inventory-store)
+proxy.ts              CORS headers and preflight responses for /api/*
+instrumentation.ts    connects to MongoDB once at server start (the Express index.ts behaviour)
+frontend/src/         the SPA source (pages, components, api client using same-origin /api/v2)
+frontend/tests/       frontend unit tests and headless-Chrome harnesses (use frontend/'s Vite tooling)
+public/               icons, manifest, service worker, payment QR image
+tests/server/         server tests: legacy/ (Express backend suites on the route handlers), integration/ (real-database browser runners), fidelity tests
+scripts/              test runner, loopback network guard, create-admin utility
+docs/                 migration report, earlier audits, backend-notes/ (business documentation from the Express backend)
+render.yaml           Render Blueprint (optional)
 ```
 
-The root install script runs `npm ci` independently in frontend and backend. For explicit installation: `npm --prefix frontend ci` and `npm --prefix backend ci`. Use `npm ci` at root once a root lockfile is available.
+## Requirements
+
+Node 24 (`.nvmrc`; `engines` allows >=22.12) and npm 10+. MongoDB transactions need a replica set: use a disposable local replica set for development and tests, never the production Atlas cluster.
+
+```powershell
+npm ci
+```
 
 ## Environment
 
-On a fresh clone copy each application's `.env.example` to its local `.env`; replace placeholders locally. The migration intentionally does not copy the original private environment files. Local ignored files in this checkout use loopback addresses and dummy credentials only. Never commit real environments, keys, tokens, database URIs containing credentials, or logs. Variables prefixed VITE_ are public browser configuration.
+Copy `.env.example` to `.env.local` (ignored by Git) and fill it in. Every variable is server-only (none starts with `NEXT_PUBLIC_`), so none reaches the browser.
 
-Frontend: `VITE_API_BASE_URL` (local value `http://localhost:3001/api/v2`). Backend names documented in its existing template:
+| Variable | Required | Notes |
+|---|---|---|
+| `MONGO_DB_URI` | yes | Server address without a database name; `/inventory-store` is appended. |
+| `ACCESS_TOKEN_SECRET`, `REFRESH_TOKEN_SECRET` | yes | JWT signing secrets. |
+| `ACCESS_TOKEN_EXPIRY`, `REFRESH_TOKEN_EXPIRY` | yes, **also at build time** | For example `15m` and `7d`. `next build` loads the route modules, and they read these values. |
+| `OPENAI_API_KEY` | yes, also at build time | Voice/AI questions. The OpenAI client is created when its module loads. |
+| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | for avatar uploads | Uploads wait in `<os temp>/digishop-uploads` and are deleted after they are sent. |
+| `BUSINESS_ACCOUNTING_ENABLED`, `BUSINESS_ACCOUNTING_PRODUCTION_ALLOWED` | for accounting | Both `true` to allow accounting under `next start` (`NODE_ENV` is always `production` there). |
+| `DIGISHOP_ENV`, `BUSINESS_ACCOUNTING_DEVELOPMENT_ENABLED` | development only | Development accounting needs `DIGISHOP_ENV=development` and `next dev`. |
+| `CORS_ORIGIN` | recommended | The app is same-origin. Set this to the app's own URL so other sites never get a credentialed CORS allowance. When unset it is `*`, as in Express. |
+| `ADMIN_USERNAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | create-admin only | Used only by `npm run create-admin`. |
+| `PORT` | set by Render | `next start` listens on it, on all interfaces. |
 
-- `ACCESS_TOKEN_EXPIRY`
-- `ACCESS_TOKEN_SECRET`
-- `ADMIN_EMAIL`
-- `ADMIN_PASSWORD`
-- `ADMIN_USERNAME`
-- `BUSINESS_ACCOUNTING_DEVELOPMENT_ENABLED`
-- `BUSINESS_ACCOUNTING_ENABLED`
-- `BUSINESS_ACCOUNTING_PRODUCTION_ALLOWED`
-- `CLOUDINARY_API_KEY`
-- `CLOUDINARY_API_SECRET`
-- `CLOUDINARY_CLOUD_NAME`
-- `CORS_ORIGIN`
-- `DIGISHOP_ENV`
-- `MONGO_DB_URI`
-- `OPENAI_API_KEY`
-- `PORT`
-- `REFRESH_TOKEN_EXPIRY`
-- `REFRESH_TOKEN_SECRET`
+Next.js sets `NODE_ENV` itself: `production` for `next build` and `next start`, `development` for `next dev`. Under `production`, the code keeps Express's production behaviour:
 
-Additional backend runtime variable: `NODE_ENV`. Feature flags retain their existing behavior; do not enable accounting flags to run the migration. Cloudinary/OpenAI credentials are needed only for those integrations; local dummy values do not enable them. Admin variables support the existing separate admin-creation utility; do not run it against shared databases during verification.
-
-The backend appends its existing database name `inventory-store` to `MONGO_DB_URI`; supply a MongoDB server base URI, not a URI already containing a database or query parameters. Transactions require a replica set. Use a disposable local replica set for development and tests, never shared Atlas for test mutations. Original credentials remain in the untouched original repositories. The temporary history clone was removed after import. No original environment file is copied to this checkout.
+- auth cookies are `Secure` and HttpOnly;
+- logins are limited to 5 per 15 minutes per IP, successful attempts included;
+- 500 error messages are hidden.
 
 ## Development
 
 ```powershell
-npm run dev
-npm run dev:frontend
-npm run dev:backend
+npm run dev            # http://localhost:3000, pages and API
+npm run create-admin   # creates the first ADMIN in the database MONGO_DB_URI names, if none exists
 ```
-
-Frontend: http://localhost:5173 (strict port). Backend: http://localhost:3001, API prefix /api/v2. Start local MongoDB before the backend. Root development commands set a matching API URL, backend PORT and CORS_ORIGIN; shell overrides are supported. Set FRONTEND_PORT and PORT to unused ports when existing services occupy 5173 or 3001; CORS and API defaults follow those overrides. Ctrl+C stops the started service trees.
-
-Each app remains independently runnable: `cd frontend; npm run dev` or `cd backend; npm run dev`. Configure their own local environment first: the unchanged frontend fallback is port 3000, while the backend fallback is 3001. Use the matching environment values above. Preview uses Vite's separate preview port and needs that origin in CORS if calling the backend.
 
 ## Build and test
 
 ```powershell
-npm run build
-npm run test
-npm --prefix frontend run lint
+npm run typecheck
+npm run build          # needs the build-time variables above
+npm start              # production server on PORT (default 3000)
+npm test               # server tests, then frontend unit tests
 ```
 
-Root build runs the existing frontend build then backend TypeScript build. Root test runs both existing suites (backend test also builds). Tests run with NODE_ENV=test, dotenv pointed away from private environments, placeholder signing keys and a loopback-only network guard inherited by Node children. Backend database tests launch disposable local replica sets using MONGOD_PATH when set, otherwise the newest MongoDB server installed under C:/Program Files/MongoDB/Server (see backend/tests/mongod-binary.mjs), and skip only when none is found. Do not interpret skipped integration suites as passing database verification. They use temporary data directories and random loopback ports.
+- **Server tests.** `npm run test:server` runs the tests with test secrets, an unreachable default database and a loopback-only network guard. Replica-set suites start their own disposable `mongod`, from `MONGOD_PATH` or the newest install under `C:/Program Files/MongoDB/Server`, and skip only when none is found.
+- **Fidelity tests.** These compare the server code with the Express originals at commit `40b71c7`, read through Git, so they need a clone that has that history.
+- **Frontend tests.** `npm run test:frontend` needs `npm --prefix frontend ci` once. On Windows, run it from a `C:\`-cased path, so React is not loaded twice.
 
-Optional frontend browser tests use `npm --prefix frontend run test:browser`, require Chrome at the existing Windows path and a frontend on 5173. The harness mocks authenticated APIs but ends with an anonymous live API/CORS check; run it only with an isolated local backend configured on its expected port 3000. Backend invoice/supplier browser harnesses and frontend workflow harnesses now use monorepo sibling paths.
+The optional headless-Chrome harnesses in `frontend/tests/*.mjs` need Chrome at `C:/Program Files/Google/Chrome/Application/chrome.exe`.
+- **Mocked-API harnesses:** need the Vite dev server (`npm --prefix frontend run dev`).
+- **`business-workflows.mjs` and `pos-viewport-browser.mjs`:** start their own disposable replica set and the migrated route handlers.
 
-## Contributions
+15 of the 20 harness runs already failed before the migration, on UI text and focus steps that the redesigned screens changed. See the migration report.
 
-Create a feature branch from main; scope changes to frontend, backend or root tooling; keep commits focused. Run root build and test before a PR and include relevant browser checks for UI changes. Review financial behavior with the accounting owner. Review staged files for secrets. Keep each app's lockfile in sync with its own package changes. Do not merge or publish unfinished confirmation work without review. See docs/import-manifest.json for source hashes and migration adaptations.
+## Deploying on Render
 
-## Future deployment (manual approval required)
+The settings are the same whether you use the dashboard or `render.yaml`:
 
-No GitHub, Vercel, Render, DNS or domain settings were changed. Existing frontend/vercel.json is preserved byte-for-byte and contains the SPA rewrite. No Render configuration file was found in the source repositories; current dashboard settings were not inspected.
+- **Runtime:** Node. Node version 24, via `NODE_VERSION=24` or `.nvmrc`.
+- **Root directory:** the repository root (not `backend`).
+- **Build command:** `npm ci && npm run build`.
+- **Start command:** `npm start` (`next start`, which binds to `PORT`).
+- **Health check path:** `/login`.
+- **Environment:** every variable in the table above, copied from the current Express service. `CORS_ORIGIN` becomes the new service's own URL. Allow the Render service in Atlas network access.
 
-After explicit approval, configure Vercel's project root as frontend, install npm ci, build npm run build and output dist. Set VITE_API_BASE_URL to the approved backend URL including /api/v2 at build time. Preserve the existing rewrite, domains and DNS.
+The Vercel frontend is no longer needed. The SPA now calls the same-origin `/api/v2`, so a Vercel build from this code would have no API. Retire or redirect the Vercel project when you switch over.
 
-For Render, configure root backend, install/build npm ci && npm run build, start npm start, and the existing approved Node runtime and secret environment. Render supplies PORT; set CORS_ORIGIN to the approved frontend origin, preserve cookie/HTTPS assumptions, persistent upload requirements and Atlas access rules. Review service working directory before changing the source repository. Do not migrate dashboards or domains as part of this local work.
-
-## History and publishing
-
-All 43 frontend commits retain their original IDs. All 76 backend commits retain their authors, dates and messages, but IDs change because a separate clone was filtered to remove historical .env, node_modules and dist. No raw backend history is imported. Local archive/frontend/main and archive/backend/main branches retain the respective imported tips, joined by a two-parent import commit. The original backend repository still contains its historical .env and must be reviewed separately before any future publication. A separate migration commit preserves the dirty working code; later changes affect root tooling and test paths only. No nested .git directories are copied. Historical commits retain their original root layouts; current main uses frontend/ and backend/.
-
-Create an empty private GitHub repository only after review. Then replace OWNER/REPOSITORY below:
-
-```powershell
-cd C:\projects\digishop
-git remote add origin https://github.com/OWNER/REPOSITORY.git
-git remote -v
-git push -u origin main
-```
-
-Pushing main includes both histories through its parent graph. Archive branches are optional; do not use --mirror or --all. This checkout intentionally has no remote. Publishing and deployment require separate explicit approval.
-
-## Migration verification
-
-See [MIGRATION_REPORT.md](MIGRATION_REPORT.md) for results and remaining risks. Both builds and all 625 frontend/backend unit/integration tests pass. The optional broad browser smoke test has an unresolved customer-navigation failure; its purchase-order checks were not reached. No publication or deployment has occurred.
+Rollback: `main` at `40b71c7` still holds the Express backend and the Vite frontend. Redeploying it on the existing Render and Vercel services restores the previous setup. The database schema and data are unchanged by the migration.

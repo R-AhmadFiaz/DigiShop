@@ -2,6 +2,7 @@
 // read, the file is written to a temporary folder, text fields become req.body, and limit errors
 // carry multer's codes and messages.
 import { mkdir, writeFile, unlink } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import type { ApiRequest, ApiResponse, NextFunction, UploadedFile } from "./types.ts";
 
@@ -16,6 +17,10 @@ const messages = {
     MISSING_FIELD_NAME: "Field name missing",
 } as const;
 export type UploadErrorCode = keyof typeof messages;
+
+// Temporary upload folder. Express used ./public/temp, which it never served; in the Next.js app
+// ./public is served to the web, so uploads wait outside it until they are sent on and deleted.
+export const UPLOAD_TEMP_DIR = path.join(os.tmpdir(), "digishop-uploads");
 
 /** multer's MulterError: no statusCode, so the error handler answers 500 as before. */
 export class UploadError extends Error {
