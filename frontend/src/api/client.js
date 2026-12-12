@@ -1,13 +1,12 @@
-const base = (
-  import.meta.env?.VITE_API_BASE_URL || "http://localhost:3000/api/v2"
-).replace(/\/$/, "");
+// Same-origin API: the Next.js app serves both the pages and /api/v2.
+const base = "/api/v2";
 let refreshPromise = null;
 let sessionVersion = 0;
 let onSessionExpired = () => {};
 let onShopDeactivated = () => {};
 let onSubscriptionBlocked = () => {};
 function diagnoseApiFailure(method, endpoint, status, kind = "http") {
-  if (!import.meta.env?.DEV) return;
+  if (process.env.NODE_ENV !== "development") return;
   const route = endpoint.split("?")[0].replace(/[a-f\d]{24}/gi, ":id");
   console.error("[DigiShop API diagnostic]", { method, route, status, kind });
 }
