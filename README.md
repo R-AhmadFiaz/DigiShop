@@ -63,9 +63,25 @@ Next.js sets `NODE_ENV` itself: `production` for `next build` and `next start`, 
 ## Development
 
 ```powershell
-npm run dev            # http://localhost:3000, pages and API
+npm run db:dev         # terminal 1: local MongoDB replica set on 127.0.0.1:27018 (data in .dev-db/)
+npm run dev            # terminal 2: http://localhost:3000, pages and API, using that database
 npm run create-admin   # creates the first ADMIN in the database MONGO_DB_URI names, if none exists
 ```
+
+### Local database
+
+Development never uses Atlas. The settings are split across three Git-ignored files, and Next.js picks the file for each mode:
+
+| File | Loaded by | Holds |
+|---|---|---|
+| `.env.local` | every mode | shared settings (secrets, token expiry, Cloudinary, OpenAI…), but **no** `MONGO_DB_URI` |
+| `.env.development.local` | `next dev` | `MONGO_DB_URI=mongodb://127.0.0.1:27018` |
+| `.env.production.local` | `next build`, `next start` | the Atlas `MONGO_DB_URI` |
+
+- **The code guard:** `next dev` also refuses any `mongodb+srv://` or non-loopback address before it connects. The server exits with "Refusing to connect", and the error never shows the address.
+- **Why that matters:** connecting alone makes Mongoose create missing collections and indexes, so blocking the connection keeps development writes off Atlas.
+- **Starting point:** the local database starts empty. Run `npm run create-admin` against it to get an admin user. Its `ADMIN_*` values come from `.env.local`, and `MONGO_DB_URI` comes from your shell, for example `$env:MONGO_DB_URI="mongodb://127.0.0.1:27018"`.
+- **Cloudinary and OpenAI:** development still uses the real keys from `.env.local`, so uploads and AI calls in `next dev` reach those services.
 
 ## Build and test
 
