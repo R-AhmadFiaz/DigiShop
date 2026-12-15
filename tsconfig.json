@@ -22,5 +22,5 @@
     "paths": { "@/*": ["./*"] }
   },
   "include": ["next-env.d.ts", "app/**/*.ts", "app/**/*.tsx", "server/**/*.ts", ".next/types/**/*.ts", ".next/dev/types/**/*.ts"],
-  "exclude": ["node_modules", "backend", "frontend"]
+  "exclude": ["node_modules", "frontend"]
 }

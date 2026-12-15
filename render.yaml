@@ -1,0 +1,40 @@
+# Render Blueprint for the unified DigiShop Next.js app (pages and /api/v2 on one web service).
+# Optional: a service created in the dashboard can use the same settings by hand (see README).
+# Values marked sync: false are entered in the Render dashboard, never committed.
+services:
+  - type: web
+    name: digishop
+    runtime: node
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /login
+    autoDeploy: false
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: MONGO_DB_URI
+        sync: false
+      - key: ACCESS_TOKEN_SECRET
+        sync: false
+      - key: ACCESS_TOKEN_EXPIRY
+        sync: false
+      - key: REFRESH_TOKEN_SECRET
+        sync: false
+      - key: REFRESH_TOKEN_EXPIRY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: BUSINESS_ACCOUNTING_ENABLED
+        sync: false
+      - key: BUSINESS_ACCOUNTING_PRODUCTION_ALLOWED
+        sync: false
+      - key: DIGISHOP_ENV
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false

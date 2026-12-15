@@ -4,21 +4,21 @@ A practical dark React/Vite frontend for the existing electrical/hardware store 
 
 ## Run
 
-Use Node 22.12+ or the existing Node 24 environment:
+This folder holds the SPA source. The Next.js application at the repository root serves it
+(app/[[...slug]]) together with the /api/v2 route handlers on one origin, so the API base is the
+same-origin `/api/v2` and no API URL or CORS setting is needed. From the repository root:
 
     npm install
-    npm run dev
+    npm run dev        # http://localhost:3000, pages and API
 
-Open http://localhost:5173. The existing backend must be running at http://localhost:3000 and allow http://localhost:5173 through CORS. Vite uses a strict port so it cannot silently move to an origin rejected by the backend.
+The Vite setup here (index.html, src/main.jsx, vite.config.js, this package.json) is kept for the
+frontend unit tests and the headless Chrome harnesses in tests/:
 
-Optional: copy .env.example to .env.local and set VITE_API_BASE_URL. Never put backend secrets in frontend environment variables.
-
-    npm run lint
+    npm install        # in frontend/, for the test tooling
     npm test
-    npm run build
-    npm run preview
+    npm run lint
 
-Preview runs on Vite's preview port; cookie-based live API use needs that origin allowed by the backend. Production hosting must rewrite application routes to index.html and configure the API origin/cookies appropriately.
+Never put server secrets in frontend code; Next.js only exposes variables prefixed NEXT_PUBLIC_.
 
 ## Organization
 
@@ -27,7 +27,7 @@ Preview runs on Vite's preview port; cookie-based live API use needs that origin
 - src/layouts: one compact shell with role-specific navigation.
 - src/components: POS, customer picker/form, receipt and shared form/dialog helpers.
 - src/pages: auth, owner, admin, and shared POS customer/quotation/voice/account workflows. Cashier directly uses POS; there is no extra cashier dashboard.
-- tests: isolated fetch/sale tests and headless Chrome workflow checks. Browser checks also verify anonymous session initialization and CORS against the live backend; no real shop records are changed.
+- tests: isolated fetch/sale tests and headless Chrome workflow checks. Browser checks also verify anonymous session initialization against a live local server; no real shop records are changed.
 
 Owner: Dashboard, Products (including categories), Stock (levels/history), Sales (POS/history/details), Customers, Quotations, Create Cashier Account, Voice Stock, Account.
 Cashier: POS, Customers, Quotations, Voice Stock, Account.

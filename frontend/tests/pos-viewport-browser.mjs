@@ -3,9 +3,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createRequire} from 'node:module';
-const backend=path.resolve('../backend');
-const require=createRequire(path.join(backend,'package.json'));
-let source=await fs.readFile(path.join(backend,'tests/supplier-browser.integration.mjs'),'utf8');
+// The real-database suite lives in tests/server/integration (moved from the removed Express backend).
+const repo=path.resolve('..'),integration=path.join(repo,'tests/server/integration');
+const require=createRequire(path.join(repo,'package.json'));
+let source=await fs.readFile(path.join(integration,'supplier-browser.integration.mjs'),'utf8');
 const start=source.indexOf('  await login(owner.username);');
 const end=source.indexOf("}catch(error){console.error('SUPPLIER INTEGRATION FAILED:'");
 if(start<0||end<start)throw Error('Disposable browser harness changed; inspect before running');
@@ -26,8 +27,8 @@ const checks=String.raw`
 source=source.slice(0,start)+checks+source.slice(end);
 source=source.replace(/(from\s*|import\()(['"])([^'"\n]+)\2/g,(all,prefix,quote,spec)=>{
  if(spec.startsWith('node:'))return all;
- const resolved=spec.startsWith('.')?path.resolve(backend,'tests',spec):require.resolve(spec);
+ const resolved=spec.startsWith('.')?path.resolve(integration,spec):require.resolve(spec);
  return prefix+quote+pathToFileURL(resolved).href+quote;
 });
-process.chdir(backend);
+process.chdir(repo);
 await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));

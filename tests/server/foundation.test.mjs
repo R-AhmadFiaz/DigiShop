@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import mongoose from 'mongoose';
+import { readExpress } from './support/express-reference.mjs';
 
 process.env.ACCESS_TOKEN_EXPIRY ??= '15m';
 process.env.REFRESH_TOKEN_EXPIRY ??= '7d';
@@ -43,7 +44,7 @@ test('server code matches the Express originals apart from import paths', () => 
     ...modelFiles().map(f => ['backend/src/models/' + f, 'server/models/' + f]),
     ...files('server/utils').map(f => ['backend/src/utils/' + f, 'server/utils/' + f])];
   for (const [original, copy] of pairs) {
-    let expected = fs.readFileSync(path.join(root, original), 'utf8');
+    let expected = readExpress(original);
     // The only content change: an unused Express type import was dropped from the user model.
     if (copy.endsWith('user.model.ts')) expected = expected.replace('import { type Request, type Response, type NextFunction } from "express"\r\n', '');
     let actual = normalize(fs.readFileSync(path.join(root, copy), 'utf8'));

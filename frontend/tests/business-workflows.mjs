@@ -1,6 +1,6 @@
 import {posNavigationChecks} from './pos-navigation-browser.js';
 // Run the existing real-database browser suite with this frontend's new labels.
-// Business assertions, isolated replica-set setup and backend source are unchanged.
+// Business assertions and isolated replica-set setup are unchanged.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -14,9 +14,10 @@ import {keyboardSalesChecks} from './keyboard-sales-browser.js';
 import {mobileChecks} from './mobile-browser-checks.js';
 import {supplierSearchChecks} from './supplier-search-browser.js';
 
-const backend=path.resolve('../backend');
+// The real-database suites live in tests/server/integration (moved from the removed Express backend).
+const repo=path.resolve('..'),integration=path.join(repo,'tests/server/integration');
 const invoiceSuite=process.argv.includes('--invoices');
-let source=await fs.readFile(path.join(backend,'tests',invoiceSuite?'invoice-browser.integration.mjs':'supplier-browser.integration.mjs'),'utf8');
+let source=await fs.readFile(path.join(integration,invoiceSuite?'invoice-browser.integration.mjs':'supplier-browser.integration.mjs'),'utf8');
 // Customer choice is now explicitly opened from the fixed billing footer.
 source=source.replace('async function wait(expression) {',`async function wait(expression) { if(expression.includes('.customer-result'))await evaluate("(()=>{if(!document.querySelector('.customer-result'))document.querySelector('.pos-checkout .btn-outline-secondary')?.click();})()");`);
 // The supplier account picker now searches inside a single dropdown.
@@ -72,9 +73,11 @@ source=source.replaceAll("includes('Sales after discounts and returns')","includ
   .replaceAll("label('From (UTC)'","label('From'")
   .replaceAll("label('Through (UTC)'","label('To'")
   .replaceAll("'Partially received'","'Partially Received'");
-source=source.replaceAll(/(['"])\.\.\/dist\/([^'"]+)\1/g,(_,quote,file)=>quote+pathToFileURL(path.join(backend,'dist',file)).href+quote)
-  .replaceAll("'mongoose'",JSON.stringify(pathToFileURL(path.join(backend,'node_modules/mongoose/index.js')).href))
-  .replaceAll("'jsonwebtoken'",JSON.stringify(pathToFileURL(path.join(backend,'node_modules/jsonwebtoken/index.js')).href));
+// The generated copy runs from node_modules/.cache: pin its relative imports (migrated server code,
+// test adapter, mongod locator) and the shared mongoose/jsonwebtoken copies to absolute file URLs.
+source=source.replaceAll(/(['"])(\.\.?\/[^'"\n]+\.(?:mjs|ts))\1/g,(_,quote,file)=>quote+pathToFileURL(path.join(integration,file)).href+quote)
+  .replaceAll("'mongoose'",JSON.stringify(pathToFileURL(path.join(repo,'node_modules/mongoose/index.js')).href))
+  .replaceAll("'jsonwebtoken'",JSON.stringify(pathToFileURL(path.join(repo,'node_modules/jsonwebtoken/index.js')).href));
 const checks=`
   await navigation('/owner/accounts/transactions?account='+ap._id);
   const authoritativeStatement=ok(await get('/accounts/financial/'+ap._id+'/history?limit=20'));
@@ -168,6 +171,6 @@ source=source.replaceAll("'tests/artifacts'",JSON.stringify(path.resolve('tests/
 source=source.replace(/(['"])dialog(?!:not)/g,'$1dialog:not(.navigation-drawer)');
 const target=path.resolve('node_modules/.cache/readability-'+(invoiceSuite?'invoice':'business')+'-workflows.mjs');
 await fs.mkdir(path.dirname(target),{recursive:true});await fs.writeFile(target,source);
-const child=spawn(process.execPath,[target],{cwd:backend,stdio:'inherit',windowsHide:true});
+const child=spawn(process.execPath,[target],{cwd:repo,stdio:'inherit',windowsHide:true});
 child.on('error',error=>{console.error(error.message);process.exitCode=1;});
 child.on('exit',code=>{process.exitCode=code??1;});

@@ -16,6 +16,27 @@ export function databaseUri(baseUri = process.env.MONGO_DB_URI): string {
     return `${baseUri}/${DB_NAME}`;
 }
 
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1"]);
+
+/** Host names in a mongodb:// or mongodb+srv:// address (credentials, ports and options removed). */
+export function databaseHosts(uri: string): string[] {
+    const authority = uri.replace(/^mongodb(\+srv)?:\/\//i, "").split(/[/?]/)[0]!;
+    return authority.slice(authority.lastIndexOf("@") + 1).split(",").map(host =>
+        host.startsWith("[") ? host.slice(1, host.indexOf("]")) : host.replace(/:\d+$/, "")).map(host => host.toLowerCase());
+}
+
+/**
+ * Local development safety: `next dev` (NODE_ENV=development) only connects to a MongoDB on this
+ * machine, so it can never reach Atlas, where connecting alone would create collections and
+ * indexes. The error names no address (it may contain credentials). Other modes are unaffected.
+ */
+export function assertDevelopmentDatabase(uri: string, nodeEnv = process.env.NODE_ENV): void {
+    if (nodeEnv !== "development") return;
+    if (/^mongodb\+srv:/i.test(uri) || !databaseHosts(uri).every(host => LOOPBACK.has(host)))
+        throw new Error("Refusing to connect: next dev only uses a local MongoDB (127.0.0.1, localhost or ::1). " +
+            "Set MONGO_DB_URI in .env.development.local (see README, Local database).");
+}
+
 /**
  * Connects once and returns the shared Mongoose instance.
  * The Express server exited the process when this failed; a Next.js server keeps running,
@@ -23,7 +44,9 @@ export function databaseUri(baseUri = process.env.MONGO_DB_URI): string {
  */
 export async function connectDB(): Promise<typeof mongoose> {
     if (mongoose.connection.readyState === 1) return mongoose;
-    cache.promise ??= mongoose.connect(databaseUri()).catch((error: unknown) => {
+    const uri = databaseUri();
+    assertDevelopmentDatabase(uri);
+    cache.promise ??= mongoose.connect(uri).catch((error: unknown) => {
         cache.promise = null;
         console.log(`database cannot be connected ${error}`);
         throw error;

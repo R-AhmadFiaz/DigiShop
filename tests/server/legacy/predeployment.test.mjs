@@ -20,12 +20,16 @@ process.env.OPENAI_API_KEY = 'test-only';
 const originalDirectory = process.cwd();
 const temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'digishop-predeploy-'));
 process.chdir(temporaryDirectory);
+// Uploads wait in <os temp>/digishop-uploads (Express: ./public/temp); keep them inside this test's directory.
+const originalTemp = {TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR};
+process.env.TEMP = process.env.TMP = process.env.TMPDIR = temporaryDirectory;
 const { app } = await import('../support/next-app.mjs');
 const { apiError } = await import('#server/utils/apiError.ts');
 const { User } = await import('#server/models/user.model.ts');
 const { Shop } = await import('#server/models/shop.model.ts');
 const { registrationLimiter, refreshLimiter, loginLimiter } = await import('#server/middleware/rateLimiter.middleware.ts');
-const uploadDirectory = path.join(temporaryDirectory, 'public', 'temp');
+const { UPLOAD_TEMP_DIR: uploadDirectory } = await import('#server/http/upload.ts');
+assert.equal(path.dirname(uploadDirectory), temporaryDirectory);
 const id = value => value.toString(16).padStart(24, '0');
 const shopId = id(1), ownerId = id(2);
 const password = 'test-password';
@@ -225,5 +229,6 @@ try {
 } finally {
   await new Promise(resolve => server.close(resolve));
   process.chdir(originalDirectory);
-  await fs.rmdir(uploadDirectory); await fs.rmdir(path.dirname(uploadDirectory)); await fs.rmdir(temporaryDirectory);
+  for (const [name, value] of Object.entries(originalTemp)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  await fs.rmdir(uploadDirectory); await fs.rmdir(temporaryDirectory);
 }

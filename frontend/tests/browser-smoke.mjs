@@ -3,7 +3,8 @@ let ownerDisplayName = "owner";
 let accountingActivationState='DISABLED',accountingActivationRevision=0;
 const accountingActivationRequests=[];
 // Optional browser smoke test. Requires installed Chrome and a frontend at localhost:5173.
-// Authenticated workflows use isolated contract responses. The final anonymous check contacts the live backend without modifying shop records.
+// The SPA calls its own origin's /api/v2 (one Next.js app), so API requests are intercepted there.
+// Authenticated workflows use isolated contract responses. The final anonymous check contacts the live API on that origin without modifying shop records.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -680,7 +681,7 @@ try {
       }
     } else if (message.method === "Network.responseReceived") {
       if (
-        message.params.response.url.startsWith("http://localhost:3000/api/v2/")
+        message.params.response.url.startsWith("http://localhost:5173/api/v2/")
       )
         liveResponses.push(message.params.response);
     } else if (message.method === "Runtime.exceptionThrown")
@@ -695,7 +696,7 @@ try {
   await send("Runtime.enable");
   await send("Network.enable");
   await send("Fetch.enable", {
-    patterns: [{ urlPattern: "http://localhost:3000/api/v2/*" }, { urlPattern: "http://localhost:5173/src/api/client.js*" }],
+    patterns: [{ urlPattern: "http://localhost:5173/api/v2/*" }, { urlPattern: "http://localhost:5173/src/api/client.js*" }],
   });
   await send("Emulation.setDeviceMetricsOverride", {
     width: 1440,
