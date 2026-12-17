@@ -12,7 +12,7 @@ const pending=new Map(),calls=[],runtimeErrors=[],unknown=[],supplier={_id:'507f
 const account={_id:'507f1f77bcf86cd799439032',name:'Counter cash',kind:'CASH',isActive:true,cashCutoverId:'prepared'};
 const otherSupplier={...supplier,_id:'507f1f77bcf86cd799439034',name:'Second test supplier',key:'second'};
 const nonSupplier={...supplier,_id:'507f1f77bcf86cd799439035',roles:['CUSTOMER']};
-let debt=3250000,funds=5000000,mode='ready',searchMode='ready',postMode='ready',holdPost=null,postedKeys=new Set();
+let debt=3250000,funds=5000000,mode='ready',searchMode='ready',postMode='ready',postedKeys=new Set();
 const pagination={currentPage:1,totalPages:1,recordCount:1,limit:8};
 function send(method,params={}){
  const id=++seq;return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(id);reject(Error('CDP timeout '+method));},15000);
@@ -22,7 +22,6 @@ async function evaluate(expression){const r=await send('Runtime.evaluate',{expre
 async function wait(expression){const until=Date.now()+12000;while(Date.now()<until){if(await evaluate(expression))return;await sleep(40);}throw Error('Timeout '+expression+'; '+await evaluate('document.body.innerText')+'; runtime='+runtimeErrors.join(' | '));}
 async function key(key){for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key,code:key,...(type==='keyDown'&&key==='Enter'?{text:'\r',unmodifiedText:'\r',nativeVirtualKeyCode:13}:{}),windowsVirtualKeyCode:{Tab:9,Enter:13,Escape:27,ArrowDown:40,ArrowUp:38}[key]||0});}
 async function value(selector,text){await wait('!!document.querySelector('+JSON.stringify(selector)+')');await evaluate('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,'+JSON.stringify(text)+');e.focus();e.dispatchEvent(new Event("input",{bubbles:true}));})()');}
-async function click(text){await evaluate('(()=>{const b=[...document.querySelectorAll("dialog[open] button")].reverse().find(b=>b.textContent.trim()==='+JSON.stringify(text)+'&&!b.disabled);if(!b)throw Error("Button missing: "+'+JSON.stringify(text)+');b.focus();b.click();})()');}
 async function fulfill(event,status,data,message='OK'){
  await send('Fetch.fulfillRequest',{requestId:event.requestId,responseCode:status,responseHeaders:[{name:'Content-Type',value:'application/json'},{name:'Access-Control-Allow-Origin',value:origin},{name:'Access-Control-Allow-Credentials',value:'true'},{name:'Access-Control-Allow-Headers',value:'Content-Type'},{name:'Access-Control-Allow-Methods',value:'GET,POST,OPTIONS'}],body:Buffer.from(JSON.stringify(status>=400?{message}:{data,messege:message})).toString('base64')});
 }
@@ -53,34 +52,11 @@ async function mock(event){
  if(endpoint==='/accounts/suppliers/'+supplier._id+'/payments'){
    if(postMode==='network'){if(!postedKeys.has(body.requestKey)){postedKeys.add(body.requestKey);debt-=body.amountMinor;funds-=body.amountMinor;}await send('Fetch.failRequest',{requestId:event.requestId,errorReason:'ConnectionReset'});return;}
    if(!postedKeys.has(body.requestKey)){postedKeys.add(body.requestKey);debt-=body.amountMinor;funds-=body.amountMinor;}
-   if(postMode==='hold'){holdPost=event;return;}
+   if(postMode==='hold'){return;}
    await fulfill(event,200,{settlement:{reference:'SP-1'}});return;
  }
  if(endpoint.startsWith('/purchases')){await fulfill(event,200,{entries:[],pagination:{...pagination,recordCount:0}});return;}
  unknown.push(endpoint);await fulfill(event,404,null,'Unexpected mocked endpoint');
-}
-async function open(){
- await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
- await evaluate('document.querySelector(".purchase-nav summary").focus()');await key('ArrowDown');
- await wait('document.activeElement.textContent.trim()==="Purchase orders"');await key('ArrowDown');await wait('document.activeElement.textContent.trim()==="Pay supplier"');await key('Enter');
- await wait('document.activeElement.getAttribute("aria-label")==="Find supplier"');
-}
-async function choose(){
- await value('input[aria-label="Find supplier"]','03000000001');await wait('document.querySelectorAll("[role=option]").length===1');
- await key('ArrowDown');await key('Enter');await wait('document.querySelector("dialog[open]").innerText.includes("Outstanding")');
-}
-async function accountSelect(){
- assert.equal(await evaluate('!!document.querySelector("input[name=amount]")'),false,'no default account');
- await evaluate('document.querySelector("[data-supplier-payment] details summary").focus()');await key('Enter');
- await wait('[...document.querySelectorAll("[data-supplier-payment] button")].some(b=>b.textContent.includes("Counter cash"))');
- await click('Counter cash (CASH)');await wait('!!document.querySelector("input[name=amount]:not(:disabled)")');
-}
-async function review(){
- await click('Review supplier payment');await wait('[...document.querySelectorAll("dialog[open]")].some(d=>d.innerText.includes("Expected outstanding after payment"))');
-}
-async function close(){
- await key('Escape');await wait('!document.querySelector("dialog.shop-dialog[open]")');
- await wait('document.activeElement===document.querySelector(".purchase-nav summary")');
 }
 const oldApi=process.env.VITE_API_BASE_URL;
 process.env.VITE_API_BASE_URL='http://localhost:3000/api/v2';

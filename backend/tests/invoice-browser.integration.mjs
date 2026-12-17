@@ -54,34 +54,62 @@ async function label(name, value) { await wait(`[...document.querySelectorAll('l
 async function browserHttp(method, route, body) { return evaluate(`fetch(${JSON.stringify(base + route)},{method:${JSON.stringify(method)},credentials:'include',headers:{'Content-Type':'application/json'},${body ? `body:JSON.stringify(${JSON.stringify(body)}),` : ''}}).then(async r=>({status:r.status,body:await r.json()}))`); }
 async function navigation(route) { await send('Page.navigate', {url: origin + route}); await wait(`!!document.querySelector('.sidebar')`); }
 async function login(username) { await send('Network.clearBrowserCookies'); await send('Page.navigate', {url: origin + '/login'}); await fill('[name=identity]', username); await fill('[name=password]', 'local-test-password'); await click('Sign in'); await wait(`!!document.querySelector('.sidebar')`); }
-async function pickCustomer() { if (await evaluate(`[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Select customer')`)) await click('Select customer'); await wait(`!!document.querySelector('.customer-result')`); await evaluate(`document.querySelector('.customer-result').click()`); }
+async function pickCustomer() { if (await evaluate('!!document.querySelector(".sale-customer")')) await evaluate('document.querySelector(".sale-customer").click()'); else if (await evaluate(`[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Select customer')`)) await click('Select customer'); await wait(`!!document.querySelector('.customer-result')`); await evaluate(`document.querySelector('.customer-result').click()`); }
 async function sale(quantity, paid, customer = false, credit = 0) {
   await navigation('/' + (await evaluate(`document.body.innerText.includes('Dashboard')`) ? 'owner/sales' : 'cashier/pos'));
   if (await evaluate(`[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='Next sale')`)) await click('Next sale');
   await fill('[aria-label="Search products by name or brand"]', 'Integration Cable');
-  await sleep(300); await wait(`!!document.querySelector('.product-result:not(:disabled)')`);
-  await evaluate(`document.querySelector('.product-result').click()`);
+  await sleep(300); await wait(`!!document.querySelector('#pos-suggestions [role=option]:not(:disabled)')`);
+  await evaluate(`document.querySelector('#pos-suggestions [role=option]:not(:disabled)').click()`);
   await fill('[aria-label="Quantity for Integration Cable"]', quantity);
   if (paid !== null) await label('Amount paid', paid);
   if (customer) await pickCustomer();
-  if (credit) await label('Store credit to use', credit);
+  if (credit) await label('Store credit', credit);
   await click('Complete sale'); await wait(`document.body.innerText.includes('Sale completed.')`);
   const order = await Order.findOne({type: 'INVOICE'}).sort({createdAt: -1}).lean();
   await consistent(); return order;
 }
 async function open(order) { await navigation('/owner/sales/' + order._id); await wait(`!!document.querySelector('.receipt')`); }
-async function previewConfirm(kind = 'adjustment') {
+async function editReturn(all = false, condition = 'RESTOCK') {
+  await click('Edit Invoice');
+  const inputs='.invoice-editor input[aria-label^="Proposed quantity for"]';
+  await wait(`!!document.querySelector('${inputs}')`);
+  const quantities = await evaluate(`[...document.querySelectorAll('${inputs}')].map(e=>Number(e.value))`);
+  for (const [i,qty] of quantities.entries()) {
+    if (!all && i > 0) break;
+    await evaluate(`document.querySelectorAll('${inputs}')[${i}].id='edit-qty-${i}'`);
+    await fill('#edit-qty-'+i, all ? 0 : qty-1);
+    await wait(`document.querySelectorAll('.invoice-edit-condition select').length===${i+1}`);
+    await evaluate(`document.querySelectorAll('.invoice-edit-condition select')[${i}].dataset.testLine='${i}'`);
+    await fill(`select[data-test-line="${i}"]`,condition);
+  }
+}
+async function previewConfirm(kind = 'adjustment', split = false, defer = false) {
   const orderId = await evaluate(`location.pathname.split('/').at(-1)`);
   const revision = (await Order.findById(orderId)).revision ?? 0;
-  await click('Preview changes'); await wait(`!!document.querySelector('[aria-label="Server preview"]')`);
-  const bad = await evaluate(`document.querySelector('[aria-label="Server preview"] [role=alert]')?.textContent`); assert.ok(!bad, bad);
-  await evaluate(`[...document.querySelectorAll('[aria-label="Server preview"] input[type=checkbox]')].forEach(e=>e.click())`);
-  await click('Confirm ' + kind);
-  await wait(`document.body.innerText.includes('Current invoice · Revision ${revision + 1}') && !document.querySelector('[aria-label="Adjust invoice"],[aria-label="Receive invoice payment"],[aria-label="Cancel invoice"]')`);
+  if(kind==='adjustment'){
+    await click('Review changes');
+    const dialog='.invoice-smart-review[open]';
+    await wait(`!!document.querySelector('${dialog} .btn-primary:not(:disabled)')`);
+    if(defer) await evaluate(`document.querySelector('${dialog} input[value=LATER]').click()`);
+    if(split){
+      await evaluate(`[...document.querySelectorAll('${dialog} label')].find(l=>l.textContent.includes('Split refund')).querySelector('input').click()`);
+      await label('Cash refund',20);
+      await wait(`document.querySelector('${dialog}').innerText.includes('40.00')`);
+    }
+    await wait(`!!document.querySelector('${dialog} .btn-primary:not(:disabled)')`);
+    await evaluate(`document.querySelector('${dialog} .btn-primary:not(:disabled)').click()`);
+  } else {
+    await click('Preview changes'); await wait(`!!document.querySelector('[aria-label="Server preview"]')`);
+    const bad = await evaluate(`document.querySelector('[aria-label="Server preview"] [role=alert]')?.textContent`); assert.ok(!bad, bad);
+    await evaluate(`[...document.querySelectorAll('[aria-label="Server preview"] input[type=checkbox]')].forEach(e=>e.click())`);
+    await click('Confirm ' + kind);
+  }
+  await wait(`document.body.innerText.includes('Current invoice · Revision ${revision + 1}') && !document.querySelector('.invoice-editor,[aria-label="Receive invoice payment"],[aria-label="Cancel invoice"]')`);
   assert.equal((await Order.findById(orderId)).revision, revision + 1);
   await consistent();
 }
-async function reason(text) { await label('Reason', text); }
+async function reason(text) { await label(await evaluate('!!document.querySelector(\'[aria-label="Receive invoice payment"]\')')?'Payment note':'Reason', text); }
 function pass(name) { passed.push(name); console.log('PASS ' + name); }
 let shop, customer, cable, switchProduct;
 async function consistent() {
@@ -149,28 +177,53 @@ try {
   await login(owner.username);
   const a = await sale(4, null);
   assert.equal(a.totalPrice, 200); assert.equal(a.paidAmount, 200); assert.equal((await Product.findById(cable._id)).stockQuantity, 96); pass('ordinary cash invoice through real POS');
-  await open(a); await click('Adjust Invoice'); await fill('[aria-label="Return quantity for Integration Cable"]', '1'); await label('Cash to refund', '50'); await reason('Restock one cable'); await previewConfirm();
+  await open(a); await editReturn(); await reason('Restock one cable'); await previewConfirm();
   assert.equal((await Order.findById(a._id)).totalPrice, 150); assert.equal((await Product.findById(cable._id)).stockQuantity, 97); pass('RESTOCK return, cash refund, stock and financial audits');
   // Change price through the existing API, never by trusting frontend line prices.
   assert.equal((await browserHttp('PATCH', `/products/${cable._id}`, {retailPrice: 60})).status, 200);
-  await click('Adjust Invoice'); await fill('[aria-label="Return quantity for Integration Cable"]', 1); await fill('[aria-label="Return condition for Integration Cable"]', 'DAMAGED'); await wait(`!!document.querySelector('[aria-label="Adjust invoice"] .product-result')`); await evaluate(`document.querySelector('[aria-label="Adjust invoice"] .product-result').click()`); await label('Additional cash received', 10); await reason('Damaged identical exchange'); await previewConfirm();
+  await editReturn(false,'DAMAGED'); await wait(`!!document.querySelector('#invoice-edit-suggestions [role=option]')`); await evaluate(`document.querySelector('#invoice-edit-suggestions [role=option]').click()`); await reason('Damaged identical exchange'); await previewConfirm();
   let saved = await Order.findById(a._id).lean(); assert.deepEqual(saved.items.map(i => [i.quantity, i.unitPrice]), [[2, 50], [1, 60]]); assert.equal(saved.totalPrice, 160); assert.equal((await Product.findById(cable._id)).stockQuantity, 96);
   const damaged = await StockLog.findOne({referenceId: a._id, disposition: 'DAMAGED'}).lean(); assert.equal(damaged.quantityDelta, 0); assert.equal(damaged.returnedQuantity, 1); pass('DAMAGED identical exchange preserves historical prices and charges current replacement price');
-  await click('Adjust Invoice'); await fill('[aria-label="Adjust invoice"] input[placeholder="Search name or brand"]', 'Integration Switch'); await sleep(300); await wait(`document.querySelector('[aria-label="Adjust invoice"] .product-result')?.textContent.includes('Integration Switch')`); await evaluate(`document.querySelector('[aria-label="Adjust invoice"] .product-result').click()`); await label('Additional cash received', 30); await reason('Add a new switch'); await previewConfirm();
+  await click('Edit Invoice'); await fill('.invoice-editor input[role=combobox]', 'Integration Switch'); await sleep(300); await wait(`document.querySelector('#invoice-edit-suggestions [role=option]')?.textContent.includes('Integration Switch')`); await evaluate(`document.querySelector('#invoice-edit-suggestions [role=option]').click()`);  await reason('Add a new switch'); await previewConfirm();
   assert.equal((await Order.findById(a._id)).totalPrice, 190); pass('new product addition and additional cash settlement');
-  await click('Adjust Invoice'); await click('Return all remaining units'); await label('Cash to refund', 190); await reason('Full return'); await previewConfirm();
+  await editReturn(true); await reason('Full return'); await previewConfirm();
   saved = await Order.findById(a._id).lean(); assert.equal(saved.items.length, 0); assert.equal(saved.totalPrice, 0); assert.equal(saved.paidAmount, 0); assert.equal(saved.amountDue, 0); assert.equal(saved.invoiceNo, a.invoiceNo); assert.equal(+saved.createdAt, +a.createdAt); assert.equal(String(saved.createdBy), String(owner._id)); assert.equal(saved.originalSnapshot.totalPrice, 200); assert.equal((await Product.findById(cable._id)).stockQuantity, 99); assert.equal((await Product.findById(switchProduct._id)).stockQuantity, 100); pass('full return preserves original invoice, seller and date; damaged loss remains out of sellable inventory');
   const b = await sale(2, 30, true); assert.equal(b.amountDue, 90); assert.equal((await Customer.findById(customer._id)).remainingMoney, 90);
-  await open(b); await click('Adjust Invoice'); await fill('[aria-label="Return quantity for Integration Cable"]', 1); await reason('Reduce customer debt first'); await previewConfirm(); assert.equal((await Order.findById(b._id)).amountDue, 30); pass('partial credit sale and debt-first return');
-  await click('Receive payment'); await label('Additional cash received', 20); await reason('Receive partial payment'); await previewConfirm('payment'); assert.equal((await Customer.findById(customer._id)).remainingMoney, 10);
-  await click('Receive payment'); await label('Additional cash received', 10); await reason('Settle remaining debt'); await previewConfirm('payment'); assert.equal((await Customer.findById(customer._id)).remainingMoney, 0); pass('additional payments reconcile invoice and customer debt without overwriting history');
-  await click('Adjust Invoice'); await click('Return all remaining units'); await label('Cash to refund', 20); await label('Refund as store credit', 40); await reason('Split cash and credit refund'); await previewConfirm(); assert.equal((await Customer.findById(customer._id)).storeCreditBalanceMinor, 4000); pass('combined cash refund and independent customer store credit');
+  await open(b); await editReturn(); await reason('Reduce customer debt first'); await previewConfirm('adjustment',false,true); assert.equal((await Order.findById(b._id)).amountDue, 30); pass('partial credit sale and debt-first return');
+  await click('Receive payment'); await label('Money received now', 20); await reason('Receive partial payment'); await previewConfirm('payment'); assert.equal((await Customer.findById(customer._id)).remainingMoney, 10);
+  await click('Receive payment'); await label('Money received now', 10); await reason('Settle remaining debt'); await previewConfirm('payment'); assert.equal((await Customer.findById(customer._id)).remainingMoney, 0); pass('additional payments reconcile invoice and customer debt without overwriting history');
+  await editReturn(true); await reason('Split cash and credit refund'); await previewConfirm('adjustment',true); assert.equal((await Customer.findById(customer._id)).storeCreditBalanceMinor, 4000); pass('combined cash refund and independent customer store credit');
   await click('Open printable record'); await wait(`document.querySelector('.receipt')?.innerText.includes('Store credit issued')`); assert.ok(await evaluate(`document.querySelector('.receipt').innerText.includes('Sold by: Integrationowner')`));
   const pdf = await send('Page.printToPDF', {printBackground: true}); assert.ok(Buffer.from(pdf.data, 'base64').length > 1500); await navigation('/owner/sales/' + b._id); await wait(`document.body.innerText.includes('Adjustment and payment history')`); assert.equal(await InvoiceAdjustment.countDocuments({orderId: b._id}), 4); pass('real adjustment history and printable receipt PDF');
   await login(cashier.username); const c = await sale(1, null, true, 40); assert.equal(c.paidAmount, 60); assert.equal(c.amountDue, 0); assert.equal((await Customer.findById(customer._id)).storeCreditBalanceMinor, 0); assert.equal(String(c.createdBy), String(cashier._id));
   assert.equal((await browserHttp('GET', `/orders/${c._id}`)).status, 403); assert.equal((await browserHttp('POST', `/orders/${c._id}/adjustments/preview`, {})).status, 403); assert.equal((await browserHttp('GET', '/products/search-product')).body.data.product.some(p => 'costPrice' in p), false); pass('CASHIER POS redeems credit once; OWNER-only routes and sensitive prices remain protected');
-  await login(owner.username); await open(c); await click('Cancel invoice'); await label('Cash to refund', 20); await reason('Cancel credit-funded sale'); await previewConfirm('cancellation'); saved = await Order.findById(c._id).lean(); assert.equal(saved.status, 'CANCELLED'); assert.equal(saved.paidAmount, 0); assert.equal(saved.amountDue, 0); assert.equal((await Customer.findById(customer._id)).storeCreditBalanceMinor, 4000); pass('settlement-aware cancellation restores credit funding before cash refund');
-  const d = await sale(1, null); await open(d); await click('Adjust Invoice'); await click('Return all remaining units'); await fill('[aria-label="Return condition for Integration Cable"]', 'DAMAGED'); await label('Refund as store credit', 60); await pickCustomer(); await reason('Anonymous damaged return to separate credit recipient'); await previewConfirm(); saved = await Order.findById(d._id).lean(); assert.ok(!saved.customerId); assert.equal(String(saved.creditRecipientId), String(customer._id)); assert.equal((await Customer.findById(customer._id)).storeCreditBalanceMinor, 10000); pass('anonymous damaged return issues credit to verified recipient without rewriting original customer');
+  await login(owner.username); await open(c); await click('Cancel invoice'); await label('Money to refund', 20); await reason('Cancel credit-funded sale'); await previewConfirm('cancellation'); saved = await Order.findById(c._id).lean(); assert.equal(saved.status, 'CANCELLED'); assert.equal(saved.paidAmount, 0); assert.equal(saved.amountDue, 0); assert.equal((await Customer.findById(customer._id)).storeCreditBalanceMinor, 4000); pass('settlement-aware cancellation restores credit funding before cash refund');
+  const d = await sale(1, null); await open(d);
+  // The editor offers only cash for a walk-in. Keep the distinct named-recipient
+  // settlement covered through the authenticated browser API and flag the UI gap.
+  await editReturn(true,'DAMAGED');
+  await reason('Anonymous damaged return to separate credit recipient');
+  await click('Review changes');
+  await wait("!!document.querySelector('.invoice-smart-review[open] .btn-primary:not(:disabled)')");
+  const hasRecipientChoice=await evaluate("[...document.querySelectorAll('.invoice-smart-review[open] label')].some(l=>l.textContent.includes('Issue store credit'))");
+  if (hasRecipientChoice) {
+    await evaluate("[...document.querySelectorAll('.invoice-smart-review[open] label')].find(l=>l.textContent.includes('Issue store credit')).querySelector('input').click()");
+    await pickCustomer();
+    await wait("!!document.querySelector('.invoice-smart-review[open] .btn-primary:not(:disabled)')");
+    await evaluate("document.querySelector('.invoice-smart-review[open] .btn-primary:not(:disabled)').click()");
+    await wait("!document.querySelector('.invoice-editor')");
+  } else {
+    const damagedRequest = {requestKey:crypto.randomUUID(), expectedRevision:d.revision??0,
+      reason:'Anonymous damaged return to separate credit recipient',
+      returns:[{lineId:d.items[0].lineId,quantity:1,disposition:'DAMAGED'}], additions:[],
+      creditIssueAmount:60,creditRecipientId:String(customer._id)};
+    const route='/orders/'+d._id+'/adjustments';
+    const review=await browserHttp('POST',route+'/preview',damagedRequest);
+    assert.equal(review.status,200);
+    const posted=await browserHttp('POST',route,{...damagedRequest,confirmationToken:review.body.data.confirmationToken});
+    assert.equal(posted.status,200);
+  }
+  await consistent(); saved = await Order.findById(d._id).lean(); assert.ok(!saved.customerId); assert.equal(String(saved.creditRecipientId), String(customer._id)); assert.equal((await Customer.findById(customer._id)).storeCreditBalanceMinor, 10000); pass((hasRecipientChoice?'UI: ':'browser API: ')+'anonymous damaged return issues credit to verified recipient without rewriting original customer');
   // HTTP concurrency and stale previews use the same real authenticated browser cookies.
   const e = await sale(2, 0, true); const payment = {requestKey: 'live-duplicate-payment', expectedRevision: 0, reason: 'Concurrent payment', returns: [], additions: [], cashReceivedAmount: 10};
   const pre = await browserHttp('POST', `/orders/${e._id}/payments/preview`, payment); assert.equal(pre.status, 200); const mutation = {...payment, confirmationToken: pre.body.data.confirmationToken};
@@ -221,7 +274,7 @@ try {
   } catch (error) { await session.abortTransaction(); throw error; }
   finally { await session.endSession(); }
   assert.equal((await salesSummary(shop._id, {start: previousStart, end: previousEnd})).total, 60);
-  await open(legacy); await click('Adjust Invoice'); await click('Return all remaining units'); await label('Cash to refund', 60); await reason('Return an old legacy sale today'); await previewConfirm();
+  await open(legacy); await editReturn(true); await reason('Return an old legacy sale today'); await previewConfirm();
   assert.equal((await salesSummary(shop._id, {start: previousStart, end: previousEnd})).total, 60);
   assert.equal((await salesSummary(shop._id, {start, end})).total, report.total - 60);
   const apiReport = await browserHttp('GET', '/orders/sales-summary?period=today'); assert.equal(apiReport.status, 200);
@@ -235,6 +288,7 @@ try {
   assert.equal((await Product.findById(switchProduct._id)).stockQuantity, 100);
   assert.equal(apiReport.body.data.total, 120);
   await consistent(); assert.deepEqual(errors, []);
+  assert.ok(hasRecipientChoice,'Walk-in damaged return has no store-credit recipient choice in invoice review');
   console.log(JSON.stringify({database: uri, frontend: origin, backend: base, passed, totals: {invoices: await Order.countDocuments({type: 'INVOICE'}), events: await InvoiceAdjustment.countDocuments(), stockLogs: await StockLog.countDocuments(), ledgers: await CustomerLedger.countDocuments()}, expectedHttpRejections: httpFailures}, null, 2));
 } catch (error) {
   console.error('INTEGRATION FAILED:', error.stack);
