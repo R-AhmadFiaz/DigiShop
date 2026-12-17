@@ -1,1 +1,1 @@
-export const DB_NAME = 'inventory-store';
+export const DB_NAME = process.env.MONGO_DB_NAME?.trim() || 'inventory-store';

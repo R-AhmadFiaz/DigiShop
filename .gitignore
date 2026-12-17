@@ -10,3 +10,13 @@ node_modules/
 .vercel/
 coverage/
 .migration-local/
+**/local-database/
+**/local-database/**
+**/mongod.cfg
+**/*credential*.clixml
+**/*credential*.json
+**/*credential*.xml
+**/*.key
+**/MongoDBDev/
+**/DigiShopRuntime/
+**/backups/
