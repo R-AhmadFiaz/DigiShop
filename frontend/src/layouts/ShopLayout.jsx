@@ -1,10 +1,12 @@
-﻿import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { Notice } from "../components/Common";
 import SupplierQuickPayment from "../components/SupplierQuickPayment";
 import SubscriptionWarning from "../components/SubscriptionWarning";
+import { isStandaloneMode } from '../standaloneMode';
 import { displayName } from "../utils/identity";
+import ProfileAvatar from "../components/ProfileAvatar";
 const links = {
   OWNER: [
     ["", "Dashboard"],
@@ -129,6 +131,7 @@ export default function ShopLayout() {
           <span className="brand-name">DigiShop</span>
         </div>
         <div className="role-label">
+          <ProfileAvatar avatar={user.avatar} />
           {user.role === "ADMIN"
             ? "Platform administration"
             : user.role === "OWNER"
@@ -211,7 +214,7 @@ export default function ShopLayout() {
             </div>
           )}
           <div className="header-actions">
-            {saleScreen && (
+            {!isStandaloneMode && saleScreen && (
               <SubscriptionWarning expiry={subscriptionExpiry} compact />
             )}
             <NavLink className="btn btn-outline-secondary btn-sm" to="account">
@@ -227,7 +230,7 @@ export default function ShopLayout() {
           </div>
         </header>
         <div className="no-print">
-          {user.role === "OWNER" && !saleScreen && (
+          {!isStandaloneMode && user.role === "OWNER" && !saleScreen && (
             <SubscriptionWarning expiry={subscriptionExpiry} />
           )}
           <Notice error={error} />

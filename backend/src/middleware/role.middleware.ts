@@ -4,6 +4,7 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 import { Shop } from "../models/shop.model.js";
 import {accountingContext, enforceAccountingWrite, preparationPath} from '../utils/accountingActivation.js';
 import type { IUser } from "../models/user.model.js";
+import { assertSubscriptionActive } from '../utils/standaloneMode.js';
 
 export const SHOP_DEACTIVATED_MESSAGE = "Shop has been deactivated. Contact administrator.";
 
@@ -33,9 +34,7 @@ export const verifyShopUser = asyncHandler(async (req: Request, res: Response, n
     if (shop.isActive === false) {
         throw new apiError(403, SHOP_DEACTIVATED_MESSAGE);
     }
-    if (!shop.subscriptionActive || !shop.subscriptionExpiry || shop.subscriptionExpiry <= new Date()) {
-        throw new apiError(403, "Subscription expired or inactive");
-    }
+    assertSubscriptionActive(shop);
     const path = req.originalUrl.split('?')[0]!.replace(/\/$/, '');
     const activation = path.startsWith('/api/v2/accounts/activation');
     const preparation = req.user.role === 'OWNER' && preparationPath(path);

@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import {createHash} from 'node:crypto';
 import {Order} from '../models/order.model.js';
 import {Shop} from '../models/shop.model.js';
+import {assertSubscriptionActive} from '../utils/standaloneMode.js';
 import {Customer} from '../models/customer.model.js';
 import {InvoiceCustomerNameCorrection} from '../models/invoiceCustomerNameCorrection.model.js';
 import {apiError} from '../utils/apiError.js';
@@ -48,9 +49,7 @@ export const correctInvoiceCustomerDisplayName = asyncHandler(async (req, res) =
         const shop = await Shop.findOne({_id: shopId, ownerId: actor._id}).session(session);
         if (!shop) throw new apiError(403, 'Owner shop access required');
         if (shop.isActive === false) throw new apiError(403, 'Shop has been deactivated. Contact administrator.');
-        if (!shop.subscriptionActive || !shop.subscriptionExpiry || shop.subscriptionExpiry <= new Date()) {
-            throw new apiError(403, 'Subscription expired or inactive');
-        }
+        assertSubscriptionActive(shop);
         const prior = await InvoiceCustomerNameCorrection.findOne({shopId, orderId, requestKey: body.requestKey}).session(session);
         if (prior) {
             if (prior.requestHash !== requestHash) throw new apiError(409, 'Request key already used for different details');

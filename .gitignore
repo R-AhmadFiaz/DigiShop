@@ -6,6 +6,9 @@ node_modules/
 !**/.env.example
 **/tests/artifacts/
 **/public/temp/
+**/local-images/
+**/uploads/
+**/data/images/
 *.log
 .vercel/
 coverage/

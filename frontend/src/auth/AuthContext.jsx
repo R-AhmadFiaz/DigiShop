@@ -6,6 +6,7 @@ import {
   setSubscriptionBlockedHandler,
   SHOP_DEACTIVATED_MESSAGE,
 } from "../api/client";
+import { isStandaloneMode } from '../standaloneMode';
 const AuthContext = createContext(null);
 export const homeFor = (role) =>
   ({ OWNER: "/owner", CASHIER: "/cashier/pos", ADMIN: "/admin/shops" })[role] ||
@@ -30,6 +31,7 @@ function safeUser(user, session = user) {
 // Cashier sessions do not return expiry. This existing, role-safe read is
 // subscription-protected; never probe by creating a sale or changing data.
 async function checkCashierSubscription(data) {
+  if (isStandaloneMode) return;
   if (data.user?.role !== "CASHIER" || data.shopActive === false) return;
   try {
     await api("/categories/");

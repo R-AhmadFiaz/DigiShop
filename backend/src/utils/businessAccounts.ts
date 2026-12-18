@@ -1,5 +1,5 @@
 import {nextReference} from './references.js';
-import {accountingContext, claimAccountingShop,developmentAccountingPermitted,productionPostingActive} from './accountingActivation.js';
+import {accountingContext, claimAccountingShop,developmentAccountingPermitted,productionPostingActive,assertSubscriptionActive} from './accountingActivation.js';
 import {BusinessSetup} from '../models/businessSetup.model.js';
 import mongoose from 'mongoose';
 import {createHash} from 'node:crypto';
@@ -357,7 +357,7 @@ async function owner(actor: Actor, session: Session, write = false, cashierSale 
     const shop = await Shop.findOne(shopScope).session(session);
     if (!user || !shop) throw new apiError(403, 'Owner shop access required');
     if (shop.isActive === false) throw new apiError(403, 'Shop has been deactivated. Contact administrator.');
-    if (!shop.subscriptionActive || !shop.subscriptionExpiry || shop.subscriptionExpiry <= new Date()) throw new apiError(403, 'Subscription expired or inactive');
+    assertSubscriptionActive(shop);
     if (write) {
         // Acquire a real write on existing shop metadata. A concurrent permanent
         // deletion/deactivation must conflict, rather than leave orphan records.

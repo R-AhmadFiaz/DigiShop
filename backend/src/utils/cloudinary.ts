@@ -28,8 +28,7 @@ export const uploadOnCloudinary = async (localFilePath: string) => {
     return response;
   } catch (error) {
     // 3. Remove local file if upload failed to prevent accumulation of temporary files
-      console.log(error);
-      
+    // Provider errors may contain request metadata; never log them.
  if (fs.existsSync(localFilePath)) {
       fs.unlinkSync(localFilePath);
     }    

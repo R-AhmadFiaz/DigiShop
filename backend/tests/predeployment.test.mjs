@@ -108,7 +108,7 @@ function assertSafeJSON(result) {
 function avatarForm(fields) {
   const form = new FormData();
   for (const [key, value] of Object.entries(fields)) form.append(key, value);
-  form.append('avatar', new Blob([Buffer.from('test image')], {type: 'image/png'}), 'avatar-' + randomUUID() + '.png');
+  form.append('avatar', new Blob([Buffer.from([137,80,78,71,13,10,26,10,0,0,0,0])], {type: 'image/png'}), 'avatar-' + randomUUID() + '.png');
   return form;
 }
 const ownerFields = {username: 'newowner', email: 'newowner@example.test', password, shopName: 'Registered Shop', contactNo: '03001234567', address: 'Market'};

@@ -2,6 +2,8 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import type {ClientSession} from 'mongoose';
 import {Shop} from '../models/shop.model.js';
 import {apiError} from './apiError.js';
+import {assertSubscriptionActive} from './standaloneMode.js';
+export {assertSubscriptionActive} from './standaloneMode.js';
 
 // Request-local, never a process-global current shop. Transaction writers re-read
 // and claim the shop so a concurrent pause/activation cannot race a posting.
@@ -40,7 +42,7 @@ export async function claimAccountingShop(actor: any, session: ClientSession, mu
     const shop = await Shop.findOne({_id: actor.shopId, ...(actor.role === 'OWNER' ? {ownerId: actor._id} : {})}).session(session);
     if (!shop) throw new apiError(403, 'Owner shop access required');
     if (shop.isActive === false) throw new apiError(403, 'Shop has been deactivated. Contact administrator.');
-    if (!shop.subscriptionActive || !shop.subscriptionExpiry || shop.subscriptionExpiry <= new Date()) throw new apiError(403, 'Subscription expired or inactive');
+    assertSubscriptionActive(shop);
     const state = shop.accounting?.state ?? 'DISABLED', context = accountingContext.getStore();
     const preparation = !!context && context.shopId === String(shop._id) && context.preparation;
     if (mutation && process.env.NODE_ENV !== 'test' && state === 'ACTIVE' && (!context || context.shopId !== String(shop._id))) throw new apiError(409, 'Authenticated accounting context required');

@@ -9,11 +9,23 @@ import { apiResponse } from "../utils/apiResponse.js";
 import { processQuestion, boundedText } from "../utils/aiQuestions.js";
 import { validateAudioFile } from "../middleware/aiUpload.middleware.js";
 
-export const aiClient = new OpenAI({apiKey: process.env.OPENAI_API_KEY, timeout: 45000, maxRetries: 0});
+let openAIClient: OpenAI | undefined;
+const getOpenAIClient = (): OpenAI => {
+    const apiKey = process.env.OPENAI_API_KEY?.trim();
+    if (!apiKey) throw new apiError(503, "AI assistant is unavailable because no provider credentials are configured.");
+    return openAIClient ??= new OpenAI({apiKey, timeout: 20000, maxRetries: 0});
+};
+
+// Keep the stable surface used by tests while creating the SDK client only for a configured request.
+export const aiClient = {
+    chat: {completions: {create: (params: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming) => getOpenAIClient().chat.completions.create(params)}},
+    audio: {transcriptions: {create: (params: OpenAI.Audio.Transcriptions.TranscriptionCreateParamsNonStreaming) => getOpenAIClient().audio.transcriptions.create(params)}}
+};
 export const aiQuery = asyncHandler(async (req: Request, res: Response) => {
     try {
         const hasText = req.body?.text !== undefined;
         if (Boolean(req.file) === hasText) throw new apiError(400, "Send either a text question or audio, not both.");
+        if (!process.env.OPENAI_API_KEY?.trim()) throw new apiError(503, "AI assistant is unavailable because no provider credentials are configured.");
         let question: string;
         if (req.file) {
             if (!req.file.size) throw new apiError(400, "The recording is empty. Please record again.");
@@ -39,7 +51,10 @@ export const aiQuery = asyncHandler(async (req: Request, res: Response) => {
         });
         return res.status(200).json(new apiResponse(200, {...result, ...(req.file ? {transcription: question} : {})}, "AI question answered"));
     } catch (error) {
-        if (error instanceof apiError) throw error;
+        if (error instanceof apiError) {
+            if (error.statusCode >= 500) return res.status(error.statusCode).json({success: false, message: error.message});
+            throw error;
+        }
         throw new apiError(502, "The assistant is unavailable right now. Please try again shortly.");
     } finally {
         if (req.file) await unlink(req.file.path).catch(error => {

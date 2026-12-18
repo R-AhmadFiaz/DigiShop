@@ -36,6 +36,7 @@ function authFailure(status, message) {
   );
 }
 function friendly(message, status, endpoint) {
+  if (endpoint === "/ai/query" && message && message.length < 220) return message;
   const cancellation = /^\/orders\/[^/]+\/(?:cancel|cancellations(?:\/preview)?)$/.test(endpoint);
   const invoiceOperation = /^\/orders\/[^/]+\/(?:adjustments|payments|cancellations)(?:\/preview)?$/.test(endpoint);
   if (status === 409 && /invoice changed|reload before (?:preview|adjusting)|concurrent invoice change/i.test(message))
@@ -191,6 +192,19 @@ export async function api(endpoint, options = {}) {
       result.response.status,
     );
   return result.payload.data;
+}
+export async function fetchAvatarImage(reference, bearerToken, signal) {
+  if (typeof reference !== "string" || !/^\/api\/v2\/images\/[0-9a-f-]{36}\.(?:jpg|png|gif|webp)$/i.test(reference))
+    throw new ApiError("Invalid profile image reference.", 400);
+  const headers = new Headers();
+  if (bearerToken) headers.set("Authorization", `Bearer ${bearerToken}`);
+  const response = await fetch(base.replace(/\/api\/v2$/, "") + reference, {
+    headers, credentials: "include", signal,
+  });
+  if (!response.ok) throw new ApiError("Profile image is unavailable.", response.status);
+  const blob = await response.blob();
+  if (!/^image\/(?:jpeg|png|gif|webp)$/.test(blob.type)) throw new ApiError("Invalid profile image response.", 502);
+  return URL.createObjectURL(blob);
 }
 export function query(values) {
   const params = new URLSearchParams();

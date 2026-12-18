@@ -52,6 +52,11 @@ const wav=Buffer.concat([Buffer.from('RIFF'),Buffer.alloc(4),Buffer.from('WAVEfm
 function audio(content=wav,type='audio/wav',name='question.wav'){const body=new FormData();body.append('audio',new Blob([content],{type}),name);return body;}
 const directory=path.resolve('public/temp');await fs.mkdir(directory,{recursive:true});
 try {
+await test('AI endpoint reports missing credentials safely without affecting server startup',async()=>{
+ reset();const key=process.env.OPENAI_API_KEY;delete process.env.OPENAI_API_KEY;
+ try {const result=await request({text:'Stock?'});assert.equal(result.status,503);assert.match(result.body.message,/AI assistant is unavailable/);assert.equal(aiCalls,0);assert.equal((await fetch(base+'/users/current-user',{method:'POST',headers:{Authorization:'Bearer '+jwt.sign({_id:id(1)},process.env.ACCESS_TOKEN_SECRET)}})).status,200);}
+ finally {process.env.OPENAI_API_KEY=key;}
+});
 await test('voice/text stock questions share processing and keep product costs private',async()=>{
  reset();const before=await fs.readdir(directory);const voice=await request(audio());const text=await request({text:transcribed});assert.equal(voice.status,200);assert.equal(text.status,200);assert.equal(voice.body.data.answer,text.body.data.answer);assert.equal(voice.body.data.question,transcribed);assert.ok(!JSON.stringify(text.body.data).includes('costPrice'));assert.equal(text.body.data.data.length,20);assert.deepEqual(await fs.readdir(directory),before);
 });

@@ -1,4 +1,5 @@
 import {accountingMode, claimAccountingShop, requireInvoiceCutover} from '../utils/accountingActivation.js';
+import {assertSubscriptionActive} from '../utils/standaloneMode.js';
 import mongoose from 'mongoose';
 import {createHash} from 'node:crypto';
 import {Order} from '../models/order.model.js';
@@ -137,7 +138,7 @@ export function invoicePreview(kind: Operation) {
             const shop = await Shop.findById(req.user.shopId).session(session);
             if (!shop || String(shop.ownerId) !== String(req.user._id)) throw new apiError(403, 'Owner shop access required');
             if (shop.isActive === false) throw new apiError(403, 'Shop has been deactivated. Contact administrator.');
-            if (!shop.subscriptionActive || !shop.subscriptionExpiry || shop.subscriptionExpiry <= new Date()) throw new apiError(403, 'Subscription expired or inactive');
+            assertSubscriptionActive(shop);
             const order = await Order.findOne({_id: String(req.params.orderId), shopId: req.user.shopId, type: 'INVOICE'}).session(session);
             if (!order) throw new apiError(404, 'Invoice not found');
             await requireInvoiceCutover(order, session);
@@ -302,7 +303,7 @@ async function applyInvoiceOperation(actor: Actor, orderId: string, input: Adjus
         const shop = await Shop.findById(actor.shopId).session(session);
         if (!shop || String(shop.ownerId) !== String(actor._id)) throw new apiError(403, 'Owner shop access required');
         if (shop.isActive === false) throw new apiError(403, 'Shop has been deactivated. Contact administrator.');
-        if (!shop.subscriptionActive || !shop.subscriptionExpiry || shop.subscriptionExpiry <= new Date()) throw new apiError(403, 'Subscription expired or inactive');
+        assertSubscriptionActive(shop);
         const replay = await InvoiceAdjustment.findOne({shopId: actor.shopId, orderId, requestKey: input.requestKey}).session(session);
         if (replay) {
             if (replay.requestHash !== requestHash) throw new apiError(409, 'Request key already used for different adjustment');

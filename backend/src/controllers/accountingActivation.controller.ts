@@ -10,6 +10,7 @@ import {BusinessTransaction} from '../models/businessTransaction.model.js';
 import {SupplierCutover} from '../models/supplierCutover.model.js';
 import {BusinessEntity} from '../models/businessEntity.model.js';
 import {AccountingActivationEvent} from '../models/accountingActivationEvent.model.js';
+import {assertSubscriptionActive} from '../utils/standaloneMode.js';
 import {accountingActivationPermitted,accountingContext} from '../utils/accountingActivation.js';
 import * as accounts from '../utils/businessAccounts.js';
 import {safeMinor} from '../utils/invoiceAccounting.js';
@@ -89,7 +90,7 @@ export const accountingActivation=(operation:string)=>asyncHandler(async(req,res
         const user=await User.findOne({_id:actor._id,shopId:actor.shopId,role:'OWNER'}).session(session);
         if(!shop||!user)throw new apiError(403,'Owner shop access required');
         if(shop.isActive===false)throw new apiError(403,'Shop has been deactivated. Contact administrator.');
-        if(!shop.subscriptionActive||!shop.subscriptionExpiry||shop.subscriptionExpiry<=new Date())throw new apiError(403,'Subscription expired or inactive');
+        assertSubscriptionActive(shop);
         const state=shop.accounting?.state??'DISABLED',revision=shop.accounting?.revision??0;
         const data=await accountingContext.run({shopId:String(shop._id),state,preparation:state==='PREPARING'||state==='PAUSED'},async()=>{
             if(operation==='status')return {state,revision,strategy:shop.accounting?.strategy??null,cutoffAt:shop.accounting?.cutoffAt??null,permitted:permitted(),history:await AccountingActivationEvent.find({shopId:shop._id}).sort({recordedAt:-1,_id:-1}).limit(30).session(session).lean()};

@@ -1,10 +1,10 @@
-import { type Request, type Response, type NextFunction } from "express" 
+import { type Request, type Response, type NextFunction } from "express"
 import mongoose, { type HydratedDocument } from "mongoose"
 import { User } from "../models/user.model.js"
 import { apiError } from "../utils/apiError.js"
 import { asyncHandler } from "../utils/asyncHandler.js"
 import { apiResponse } from "../utils/apiResponse.js"
-import { uploadOnCloudinary } from "../utils/cloudinary.js"
+import { saveAvatar } from "../utils/avatarStorage.js"
 import type {IUser} from "../models/user.model.js"
 import Jwt, { type JwtPayload }  from "jsonwebtoken"
 import { Shop } from "../models/shop.model.js"
@@ -12,6 +12,8 @@ import { Order } from "../models/order.model.js"
 import { getShopSession } from "../middleware/role.middleware.js"
 import { unlink } from "node:fs/promises"
 import { cashierPage, wantsPage } from "../utils/pagedLists.js"
+import { isStandaloneMode } from "../utils/standaloneMode.js"
+import { StandaloneSetup } from "../models/standaloneSetup.model.js"
 
 const withAvatarCleanup = (handler: Parameters<typeof asyncHandler>[0]) =>
     asyncHandler(async (req, res, next) => {
@@ -27,37 +29,37 @@ const withAvatarCleanup = (handler: Parameters<typeof asyncHandler>[0]) =>
 export const refreshAccessToken = asyncHandler( async (req: Request, res: Response, next: NextFunction) => {
 
 
-    
+
         const incommingRefreshToken = req.cookies?.refreshToken || req.body?.refreshToken
-    
+
         if (!incommingRefreshToken) {
             throw new apiError(400, 'Could not recieve Refresh Token')
         }
-    
-    
+
+
         const decodedRefreshToken = Jwt.verify(
             incommingRefreshToken,
             process.env.REFRESH_TOKEN_SECRET as string
         ) as JwtPayload
-    
+
         if (!decodedRefreshToken) {
             throw new apiError(401, 'Unauthorized access of refresh Token')
         }
-    
-    
-    
+
+
+
         const user = await User.findById(decodedRefreshToken._id).select("-password")
-    
+
         if (!user) {
             throw new apiError(400, 'Cant find user to refresh access token')
         }
-    
+
         if (incommingRefreshToken !== user.refreshToken) {
             throw new apiError(401, 'Token is expired')
         }
-    
-    
-        
+
+
+
         const {accessToken, refreshToken} =  await generateAccessAndRefreshToken(user)
         const {password: omittedPassword, refreshToken: omittedRefreshToken, ...safeUser} =
             typeof user.toObject === 'function' ? user.toObject() : user
@@ -67,7 +69,7 @@ export const refreshAccessToken = asyncHandler( async (req: Request, res: Respon
             httpOnly: true,
             secure: process.env.NODE_ENV === 'production'
         }
-    
+
         return res.status(200)
         .cookie('accessToken', accessToken, options)
         .cookie('refreshToken', refreshToken, options)
@@ -77,12 +79,12 @@ export const refreshAccessToken = asyncHandler( async (req: Request, res: Respon
                 {user: safeUser},
                 'Tokens assign successfully'
             )
-    
+
         )
-  
-    
-    
-    
+
+
+
+
 })
 
 export const generateAccessAndRefreshToken =  async (user: IUser, session?: mongoose.ClientSession) => {
@@ -91,11 +93,11 @@ export const generateAccessAndRefreshToken =  async (user: IUser, session?: mong
 try {
         const accessToken = user.generateAccessToken()
         const refreshToken = user.generateRefreshToken()
-    
+
         user.refreshToken = refreshToken
-    
+
         await user.save({validateBeforeSave: false, session: session ?? null})
-    
+
         return {accessToken, refreshToken}
 } catch (error) {
     throw new apiError(500, 'Could not generate Access & Refresh tokens')
@@ -113,19 +115,19 @@ export const registerUser = withAvatarCleanup( async(req: Request, res: Response
     //check for shop credential
 
     if (typeof shopName !== 'string' || shopName == undefined ||
-         shopName.trim() == '' || !/^[0-9]+$/.test(contactNo) || 
+         shopName.trim() == '' || !/^[0-9]+$/.test(contactNo) ||
         contactNo.length !== 11 || address == undefined ||
         typeof address !== 'string' || address.trim() == '' ) {
 
         throw new apiError(400, "Required Valid credentials for register shop");
-        
+
     }
 
 
-    
-    
-    
-    
+
+
+
+
     // check for user cedentials
     if(!(username && email && password)){
         throw new apiError(400,'All fields are required for register Owner')
@@ -139,6 +141,16 @@ export const registerUser = withAvatarCleanup( async(req: Request, res: Response
 
         throw new apiError(409, 'User with these credentials already exist')
 
+    }
+
+    if (isStandaloneMode()) {
+        try { await StandaloneSetup.createCollection(); }
+        catch (error) {
+            if ((error as {code?: number}).code !== 48) throw error;
+        }
+        if (await User.exists({role:'OWNER'}) || await StandaloneSetup.exists({_id:'primary-owner'})) {
+            throw new apiError(409, 'Standalone shop setup is already complete');
+        }
     }
 
     const session = await mongoose.startSession()
@@ -156,57 +168,63 @@ export const registerUser = withAvatarCleanup( async(req: Request, res: Response
             name: shopName,
             contactNo,
             address,
-            subscriptionActive: false,
+            subscriptionActive: isStandaloneMode(),
             subscriptionExpiry: null
         }], {session})
 
         if (!shop) {
             throw new apiError(500, "There is problem in shop creation");
-            
+
         }
 
 
 
 
-        
-        
-        
-        
-        
-        
+
+
+
+
+
+
 
         // user registeration
 
 
-        const file = req.file as Express.Multer.File 
-    
-        const avatar = file ? await uploadOnCloudinary(file.path) : null
-    
+        const file = req.file as Express.Multer.File
+
+        const avatar = file ? await saveAvatar(file.path) : null
+
        if (file && !avatar) {
         throw new apiError(500, 'Failed to Upload on Cloudinary')
        }
-    
+
         const [user] = await User.create([{
             username,
             email,
             password,
             role: 'OWNER',
-            avatar: avatar?.url, 
+            avatar: avatar ?? undefined,
             shopId: shop._id
-            
-    
+
+
         }], {session})
 
         if (!user) {
             throw new apiError(500, 'Something is wrong in creating user in registeration')
         }
-    
+
+        if (isStandaloneMode()) {
+            await StandaloneSetup.create([{
+                _id:'primary-owner', ownerId:user._id, createdAt:new Date()
+            }], {session});
+        }
+
         const {accessToken, refreshToken} =  await generateAccessAndRefreshToken(user, session)
-    
+
         const createdUser = await User.findById(user._id).select(
             "-password -refreshToken"
         ).session(session)
-    
+
         if(!createdUser) throw new apiError(404, 'cant create user owner in database')
 
 
@@ -220,13 +238,13 @@ export const registerUser = withAvatarCleanup( async(req: Request, res: Response
 
 
         await session.commitTransaction()
-        
-    
+
+
             const options = {
                 httpOnly: true,
                 secure: process.env.NODE_ENV === 'production'
             }
-    
+
         return res.status(201)
         .cookie("accessToken", accessToken, options)
         .cookie("refreshToken", refreshToken, options)
@@ -236,7 +254,7 @@ export const registerUser = withAvatarCleanup( async(req: Request, res: Response
                 {...createdUser.toObject(), shopName: shop.name, shopAddress: shop.address, shopContactNo: shop.contactNo},
                 'User Created Successfully'
             )
-    
+
         )
     } catch (error) {
 
@@ -249,7 +267,7 @@ export const registerUser = withAvatarCleanup( async(req: Request, res: Response
         }
 
 
-        
+
     } finally {
 
         session.endSession()
@@ -281,14 +299,13 @@ export const createStaff =  withAvatarCleanup( async(req: Request, res: Response
 
     const file = req.file as Express.Multer.File
 
-    const avatar = file ? await uploadOnCloudinary(file.path) : null
-
+    const avatar = file ? await saveAvatar(file.path) : null
     const userCreate = await User.create({
-        username, 
+        username,
         email,
         password,
         role: 'CASHIER',
-        avatar: avatar?.url,
+        avatar: avatar ?? undefined,
         shopId: user.shopId
     })
 
@@ -310,8 +327,8 @@ export const createStaff =  withAvatarCleanup( async(req: Request, res: Response
 
 
 
-    
-    
+
+
 })
 
 
@@ -346,7 +363,7 @@ export const loginUser = asyncHandler( async(req: Request, res: Response, next: 
 
     if(!accessToken || !refreshToken) throw new apiError(500, 'Cant assign tokens')
 
-    
+
 
     const loggedInUser = await User.findById(isUserFound._id).select('-password -refreshToken' )
     // delete user.refreshToken
@@ -367,7 +384,7 @@ export const loginUser = asyncHandler( async(req: Request, res: Response, next: 
         )
     )
 
-    
+
 
 })
 
@@ -421,7 +438,7 @@ export const currentUser = asyncHandler(async(req: Request, res: Response, next:
         {user: req.user, ...await getShopSession(req.user)},
         'View User Detail'
 
-    )) 
+    ))
 })
 
 export const updateProfile = asyncHandler(async (req: Request, res: Response) => {
@@ -553,16 +570,16 @@ export const changePassword = asyncHandler(async(req: Request, res: Response, ne
     if(!oldPassword || !newPassword){
         throw new apiError(400, 'required all fields')
     }
-    
+
     const user =  await User.findById(req.user?._id)
-    
+
     if (!user) {
-        
+
         throw new apiError(404, 'User not found')
     }
 
     const isPassCorrect = await user.isPasswordCorrect(oldPassword)
-    
+
     if (!isPassCorrect) {
         throw new apiError(401, 'password is incorrect')
     }

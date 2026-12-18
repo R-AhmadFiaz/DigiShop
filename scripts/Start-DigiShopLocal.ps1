@@ -6,7 +6,7 @@ param(
  [string]$ProjectRoot=(Split-Path -Parent $PSScriptRoot), [int]$MongoPort=27018
 )
 $ErrorActionPreference='Stop'
-$backend=Join-Path $ProjectRoot 'backend';$frontendDist=Join-Path $ProjectRoot 'frontend\dist'
+$backend=Join-Path $ProjectRoot 'backend';$frontend=Join-Path $ProjectRoot 'frontend';$frontendDist=Join-Path $frontend 'dist'
 $node=(Get-Command node.exe -ErrorAction Stop).Source
 $shell='C:\Program Files\MongoDB\DigiShopTools\Shell\mongosh-2.14.4-win32-x64\bin\mongosh.exe'
 foreach($file in @($MongoDPath,$MongoConfig,$CredentialPath,$shell,(Join-Path $backend 'dist\index.js'),(Join-Path $PSScriptRoot 'serve-frontend.mjs'),(Join-Path $frontendDist 'index.html'))){if(-not(Test-Path -LiteralPath $file)){throw "Required file missing: $file"}}
@@ -27,10 +27,20 @@ if($probeExit -ne 0 -or ($probeOutput -join "`n") -notmatch 'PRIMARY_AUTH_OK'){
 $runtime=Join-Path $env:LOCALAPPDATA 'DigiShopRuntime';New-Item -ItemType Directory -Force -Path $runtime|Out-Null
 $statePath=Join-Path $runtime 'processes.json';if(Test-Path $statePath){throw "Runtime state already exists. Run Stop-DigiShopLocal.ps1 and inspect processes before restart."}
 $env:PORT='3001';$env:HOST='127.0.0.1';$env:CORS_ORIGIN='http://127.0.0.1:5173'
+$env:DIGISHOP_MODE='standalone'
+$env:DIGISHOP_DATA_DIR=Join-Path $env:LOCALAPPDATA 'DigiShop\Data'
+$env:VITE_DIGISHOP_MODE='standalone'
+$env:VITE_API_BASE_URL='http://127.0.0.1:3001/api/v2'
+$viteBuild=Join-Path $frontend 'node_modules\vite\bin\vite.js'
+$priorPreference=$ErrorActionPreference
+Push-Location $frontend
+try{$ErrorActionPreference='Continue';$buildOutput=& $node $viteBuild build 2>&1;$buildExit=$LASTEXITCODE}
+finally{$ErrorActionPreference=$priorPreference;Pop-Location}
+if($buildExit -ne 0){$buildOutput;throw "Standalone frontend build failed with exit code $buildExit."}
 $backendProc=Start-Process -FilePath $node -ArgumentList @((Join-Path $backend 'dist\index.js')) -WorkingDirectory $backend -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $runtime 'backend.log') -RedirectStandardError (Join-Path $runtime 'backend-error.log')
 $env:DIGISHOP_FRONTEND_DIST=$frontendDist;$env:DIGISHOP_FRONTEND_PORT='5173'
 $frontendProc=Start-Process -FilePath $node -ArgumentList @((Join-Path $PSScriptRoot 'serve-frontend.mjs')) -WorkingDirectory $ProjectRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $runtime 'frontend.log') -RedirectStandardError (Join-Path $runtime 'frontend-error.log')
-Remove-Item Env:MONGO_DB_URI,Env:MONGO_DB_NAME,Env:PORT,Env:HOST,Env:CORS_ORIGIN,Env:DIGISHOP_FRONTEND_DIST,Env:DIGISHOP_FRONTEND_PORT -ErrorAction SilentlyContinue;$password=$null;$encoded=$null
+Remove-Item Env:MONGO_DB_URI,Env:MONGO_DB_NAME,Env:PORT,Env:HOST,Env:CORS_ORIGIN,Env:DIGISHOP_MODE,Env:DIGISHOP_DATA_DIR,Env:VITE_DIGISHOP_MODE,Env:VITE_API_BASE_URL,Env:DIGISHOP_FRONTEND_DIST,Env:DIGISHOP_FRONTEND_PORT -ErrorAction SilentlyContinue;$password=$null;$encoded=$null
 $until=(Get-Date).AddSeconds(40);$api=$false;$web=$false
 do{try{$null=Invoke-WebRequest 'http://127.0.0.1:3001/api/v2/users/login' -Method Options -UseBasicParsing -TimeoutSec 2;$api=$true}catch{if($_.Exception.Response){$api=$true}};try{$resp=Invoke-WebRequest 'http://127.0.0.1:5173/' -UseBasicParsing -TimeoutSec 2;$web=($resp.StatusCode -eq 200 -and $resp.Content -match '<div id="root"')}catch{};if($api -and $web){break};if($backendProc.HasExited -or $frontendProc.HasExited){break};Start-Sleep 1}while((Get-Date)-lt $until)
 if(-not($api -and $web)){throw 'Backend/frontend readiness failed. Inspect DigiShopRuntime logs; process handles remain recorded only in this console.'}

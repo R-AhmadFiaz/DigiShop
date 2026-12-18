@@ -7,6 +7,7 @@ import {
   Notice,
   validateAvatar,
 } from "../../components/Common";
+import { isStandaloneMode } from '../../standaloneMode';
 export default function Register() {
   const { user, register } = useAuth();
   const [busy, setBusy] = useState(false),
@@ -33,9 +34,7 @@ export default function Register() {
       <section className="auth-card registration">
         <p className="brand-name">DigiShop</p>
         <h1 className="h4">Register your shop</h1>
-        <p className="text-body-secondary">
-          Your shop needs administrator activation before its first sale.
-        </p>
+        {!isStandaloneMode && <p className="text-body-secondary">Your shop needs administrator activation before its first sale.</p>}
         <Notice error={error} />
         <form onSubmit={submit}>
           <fieldset disabled={busy}>

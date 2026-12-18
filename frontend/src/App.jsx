@@ -32,6 +32,7 @@ import SupplierDetails from './pages/owner/SupplierDetails';
 import SupplierPaymentPage from './pages/owner/SupplierPaymentPage';
 import SupplierTransactionsPage from './pages/owner/SupplierTransactionsPage';
 import CustomerServices from './pages/owner/CustomerServices';
+import { isStandaloneMode } from './standaloneMode';
 function Guard({ role }) {
   const { user } = useAuth();
   return !user ? (
@@ -69,10 +70,10 @@ export default function App() {
   if (
     user &&
     user.role !== "ADMIN" &&
-    (subscriptionBlocked ||
+    (!isStandaloneMode && (subscriptionBlocked ||
       (user.role === "OWNER" &&
         subscriptionExpiry &&
-        new Date(subscriptionExpiry).getTime() <= now))
+        new Date(subscriptionExpiry).getTime() <= now)))
   )
     return <SubscriptionBlocked />;
   return (
@@ -105,7 +106,7 @@ export default function App() {
           <Route path="staff" element={<Staff />} />
           <Route path="ai" element={<VoiceStock />} />
           <Route path="account" element={<Account />} />
-          <Route path="renew" element={<RenewalInformation />} />
+      {!isStandaloneMode && <Route path="renew" element={<RenewalInformation />} />}
         </Route>
       </Route>
       <Route element={<Guard role="CASHIER" />}>
@@ -126,13 +127,13 @@ export default function App() {
           <Route path="account" element={<Account />} />
         </Route>
       </Route>
-      <Route element={<Guard role="ADMIN" />}>
+      {!isStandaloneMode && <Route element={<Guard role="ADMIN" />}>
         <Route path="/admin" element={<ShopLayout />}>
           <Route index element={<Navigate to="shops" replace />} />
           <Route path="shops" element={<Shops />} />
           <Route path="account" element={<Account />} />
         </Route>
-      </Route>
+      </Route>}
       <Route path="*" element={<Home />} />
     </Routes>
   );

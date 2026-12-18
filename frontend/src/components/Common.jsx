@@ -159,13 +159,13 @@ export function AvatarInput() {
         className="form-control"
         type="file"
         name="avatar"
-        accept="image/*"
+        accept="image/jpeg,image/png,image/webp,image/gif"
       />
     </Field>
   );
 }
 export function validateAvatar(file) {
   if (!file || (file.size === 0 && !file.name)) return;
-  if (!file.type.startsWith("image/") || file.size > 5 * 1024 * 1024)
-    throw new Error("Choose an image smaller than 5 MB.");
+  if (!(["image/jpeg", "image/png", "image/webp", "image/gif"].includes(file.type)) || file.size > 5 * 1024 * 1024)
+    throw new Error("Choose a JPEG, PNG, WebP or GIF image smaller than 5 MB.");
 }
