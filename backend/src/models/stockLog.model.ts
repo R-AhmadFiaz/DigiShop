@@ -11,6 +11,10 @@ export interface IStockLog extends Document{
     adjustmentId?: Types.ObjectId,
     disposition?: 'RESTOCK' | 'DAMAGED',
     returnedQuantity?: number,
+    unit?: string,
+    baseUnit?: string,
+    conversionNumerator?: number,
+    conversionDenominator?: number,
     productId: Types.ObjectId,
     quantityDelta: number,
     reason: string,
@@ -34,6 +38,8 @@ const stockLogSchema = new Schema<IStockLog>(
         adjustmentId: {type: Schema.Types.ObjectId, ref: 'InvoiceAdjustment'},
         disposition: {type: String, enum: ['RESTOCK', 'DAMAGED']},
         returnedQuantity: {type: Number, min: 0},
+        unit: {type:String},baseUnit:{type:String},
+        conversionNumerator:{type:Number,min:1,validate:Number.isSafeInteger},conversionDenominator:{type:Number,min:1,validate:Number.isSafeInteger},
         productId: {
         type: Schema.Types.ObjectId,
         ref: 'Product',
@@ -42,7 +48,8 @@ const stockLogSchema = new Schema<IStockLog>(
         quantityDelta: {
             type: Number,
             required: true,
-            default: 0
+            default: 0,
+            validate:(value:number)=>Number.isFinite(value)&&Math.abs(value*3_000_000-Math.round(value*3_000_000))<0.000001
         },
         reason: {
             type: String,

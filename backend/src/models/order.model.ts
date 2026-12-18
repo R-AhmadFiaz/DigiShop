@@ -9,11 +9,17 @@ export interface IOrderItems {
     name?: string,
     brand?: string,
     unit?: string,
+    baseUnit?:string,
+    fractionalQuantity?:boolean,
     productId: Types.ObjectId,
     quantity: number,
     unitPrice: number,
     sellingPrice?: number,
     itemDiscount?: number,
+    unitCostMinor?: number | null,
+    baseQuantityMicros?: number,
+    conversionNumerator?: number,
+    conversionDenominator?: number,
 
     
 } 
@@ -26,6 +32,8 @@ const orderItemSchema = new Schema<IOrderItems>({
     name: {type: String},
     brand: {type: String},
     unit: {type: String},
+    baseUnit:{type:String},
+    fractionalQuantity:{type:Boolean},
     productId: {
         type: Schema.Types.ObjectId,
         ref: 'Product',
@@ -34,10 +42,13 @@ const orderItemSchema = new Schema<IOrderItems>({
     quantity: {
         type: Number,
         required: true,
-        min: 1,
+        min: 0.000001,
+        validate:(value:number)=>Number.isFinite(value)&&Math.abs(value*1_000_000-Math.round(value*1_000_000))<0.000001,
     },
     sellingPrice: {type: Number, min: 0},
     itemDiscount: {type: Number, min: 0},
+    unitCostMinor: {type: Number, min: 0, validate: (value: number | null) => value === null || Number.isSafeInteger(value)},
+    baseQuantityMicros:{type:Number,min:1,validate:Number.isSafeInteger},conversionNumerator:{type:Number,min:1,validate:Number.isSafeInteger},conversionDenominator:{type:Number,min:1,validate:Number.isSafeInteger},
     unitPrice: {
         type: Number,
         required: true,
@@ -51,6 +62,8 @@ const orderItemSchema = new Schema<IOrderItems>({
 export interface IOrder extends Document{
     accountingMode?: 'INTEGRATION_TEST' | 'LIVE',
     revision?: number,
+    requestKey?: string,
+    requestHash?: string,
     originalSnapshot?: Record<string, any>,
     returnState?: 'NONE' | 'PARTIAL' | 'FULL',
     settlementState?: {cashNetMinor: number, creditNetMinor: number, openingCashMinor: number, openingCreditMinor: number},
@@ -149,6 +162,8 @@ const orderSchema = new Schema<IOrder>(
             trim: true
         },
         revision: {type: Number, default: 0, min: 0},
+        requestKey: {type: String, select: false},
+        requestHash: {type: String, select: false},
         accountingMode: {type: String, enum: ['INTEGRATION_TEST','LIVE']},
         returnState: {type: String, enum: ['NONE', 'PARTIAL', 'FULL'], default: 'NONE'},
         // Set once by the internal adjustment core; existing public writes are unchanged.
@@ -195,6 +210,7 @@ const orderSchema = new Schema<IOrder>(
     orderSchema.index({type: 1, status: 1})
     orderSchema.index({shopId: 1, type: 1, createdAt: -1})
     orderSchema.index({shopId: 1, cancelledAt: 1})
+    orderSchema.index({shopId: 1, requestKey: 1}, {unique: true, partialFilterExpression: {requestKey: {$type: 'string'}}})
 
     orderSchema.pre('validate', function () {
         if (!this.isNew || this.type !== 'INVOICE') return;
@@ -202,6 +218,7 @@ const orderSchema = new Schema<IOrder>(
         if (!this.originalSnapshot) {
             this.createdAt ??= new Date();
             const saved = this.toObject();
+            delete (saved as any).requestKey; delete (saved as any).requestHash;
             this.originalSnapshot = {
                 source: 'CREATION', capturedAt: new Date(),
                 createdAt: saved.createdAt,

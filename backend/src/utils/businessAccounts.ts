@@ -23,6 +23,7 @@ import {apiError} from './apiError.js';
 import {checkedCustomer, signedLedgerMinor, verifiedInvoiceFunding} from './invoiceSettlement.js';
 import {moneyMinor, safeMinor} from './invoiceAccounting.js';
 import {accountKinds, balancedPostings, signedBalance} from './businessAccounting.js';
+import {QUANTITY_SCALE,quantityMicros,toBaseMicros,microsNumber,stockMicros,minorForQuantity,costPerBaseMinor} from './quantityUnits.js';
 import type {AccountKind, Posting} from './businessAccounting.js';
 import {historyFilters, invoiceSourceLookup, journalCoverage, journalTypes, journalViews, legacyTypes, legacyViews} from './businessHistory.js';
 import {invoiceAccountingEnabled} from './invoiceAccountingIntegration.js';
@@ -159,13 +160,14 @@ export async function reconcileSupplier(actor:Actor,supplierId:string,session:Se
             let value=0n;const seen=new Set<string>();
             for(const item of event.items){
                 const row=receipt?.items.find(r=>String(r.productId)===String(item.productId)),key=String(event.receiptId)+'/'+item.productId;
-                if(seen.has(String(item.productId))||!row||row.unitCostMinor!==item.unitCostMinor||BigInt(item.totalMinor)!==BigInt(item.quantity)*BigInt(item.unitCostMinor))issues.push({reference:event.reference,problem:'Invalid original-cost return item'});
+                const computed=minorForQuantity(item.unitCostMinor,quantityMicros(item.quantity,true));
+                if(seen.has(String(item.productId))||!row||row.unitCostMinor!==item.unitCostMinor||item.totalMinor!==computed)issues.push({reference:event.reference,problem:'Invalid original-cost return item'});
                 seen.add(String(item.productId));value+=BigInt(item.totalMinor);
-                const qty=(returned.get(key)??0n)+(event.kind==='REVERSAL'?-1n:1n)*BigInt(item.quantity);returned.set(key,qty);
+                const qty=(returned.get(key)??0n)+(event.kind==='REVERSAL'?-1n:1n)*BigInt(quantityMicros(item.quantity,true));returned.set(key,qty);
             }
             if(value!==BigInt(event.amountMinor))issues.push({reference:event.reference,problem:'Return value does not reconcile'});
             const logs=await StockLog.find({shopId:actor.shopId,supplierSettlementId:event._id}).session(session);
-            if(logs.length!==event.items.length||event.items.some(item=>!logs.some(l=>String(l.productId)===String(item.productId)&&l.quantityDelta===(event.kind==='REVERSAL'?1:-1)*item.quantity&&String(l.sourceReceiptId)===String(event.receiptId))))issues.push({reference:event.reference,problem:'Return stock audit does not reconcile'});
+            if(logs.length!==event.items.length||event.items.some(item=>!logs.some(l=>String(l.productId)===String(item.productId)&&l.quantityDelta===(event.kind==='REVERSAL'?1:-1)*microsNumber(item.baseQuantityMicros??quantityMicros(item.quantity,false))&&String(l.sourceReceiptId)===String(event.receiptId))))issues.push({reference:event.reference,problem:'Return stock audit does not reconcile'});
         }
         const parts=supplierParts(event),reverse=event.kind==='REVERSAL',sign=reverse?-1n:1n;
         if(parts.credit&&(!creditAccount||String(event.creditAccountId)!==String(creditAccount._id)))issues.push({reference:event.reference,problem:'Invalid supplier credit account'});
@@ -185,7 +187,7 @@ export async function reconcileSupplier(actor:Actor,supplierId:string,session:Se
     // decide remaining eligibility. Mutations validate each prior committed state.
     for(const [key,qty] of returned){
         const [receiptId,productId]=key.split('/'),line=receipts.find(r=>String(r._id)===receiptId)?.items.find(r=>String(r.productId)===productId);
-        if(qty<0n||!line||qty>BigInt(line.quantity))issues.push({reference:key,problem:'Returned quantities do not reconcile'});
+        if(qty<0n||!line||qty>BigInt(quantityMicros(line.quantity,true)))issues.push({reference:key,problem:'Returned quantities do not reconcile'});
     }
     check('SUPPLIER_OPENING',String(cutover._id),cutover.openingBalanceMinor,cutover.cutoffAt,equity._id);
     for(const review of cutover.reviews)if(!receipts.some(r=>String(r._id)===String(review.receiptId)))issues.push({reference:String(review.receiptId),problem:'Reviewed receipt is missing'});
@@ -196,7 +198,7 @@ export async function reconcileSupplier(actor:Actor,supplierId:string,session:Se
             if(journals.some(j=>j.source.kind==='PURCHASE_RECEIPT'&&String(j.source.referenceId)===String(receipt._id)))issues.push({reference:receipt.reference,problem:'Deferred receipt must not be reposted'});
         }else{
             if(receipt.occurredAt<=cutover.cutoffAt||String(receipt.supplierCutoverId)!==String(cutover._id)||receipt.accountingStatus!==(receipt.totalMinor===0?'NO_PAYABLE':'POSTED'))issues.push({reference:receipt.reference,problem:'Receipt outside approved supplier cutover'});
-            const sum=receipt.items.reduce((n,r)=>n+BigInt(r.quantity)*BigInt(r.unitCostMinor),0n);
+            const sum=receipt.items.reduce((n,r)=>n+BigInt(r.totalMinor??minorForQuantity(r.unitCostMinor,quantityMicros(r.quantity,true))),0n);
             if(sum!==BigInt(receipt.totalMinor))issues.push({reference:receipt.reference,problem:'Receipt amount inconsistent'});
             check('PURCHASE_RECEIPT',String(receipt._id),receipt.totalMinor,receipt.occurredAt,offset._id);expectedBalance+=BigInt(receipt.totalMinor);
         }
@@ -223,10 +225,10 @@ export async function postSupplierReceipt(actor:Actor,receiptId:string,session:S
     const result=await reconcileSupplier(actor,String(receipt.supplierId),session,String(receipt._id)),cutover=result.cutover;
     if(!result.authoritative||!cutover||receipt.occurredAt<=cutover.cutoffAt||String(receipt.supplierCutoverId)!==String(cutover._id))throw new apiError(409,'Supplier payable cutover or reconciliation incomplete');
     if(receipt.totalMinor===0){if(receipt.accountingStatus!=='NO_PAYABLE')throw new apiError(409,'Invalid zero-value receipt');return;}
-    if(receipt.accountingStatus!=='POSTED'||receipt.currency!=='PKR'||receipt.items.reduce((n,r)=>n+BigInt(r.quantity)*BigInt(r.unitCostMinor),0n)!==BigInt(receipt.totalMinor))throw new apiError(409,'Receipt value requires reconciliation');
+    if(receipt.accountingStatus!=='POSTED'||receipt.currency!=='PKR'||receipt.items.reduce((n,r)=>n+BigInt(r.totalMinor??minorForQuantity(r.unitCostMinor,quantityMicros(r.quantity,true))),0n)!==BigInt(receipt.totalMinor))throw new apiError(409,'Receipt value requires reconciliation');
     const purchase=await PurchaseOrder.findOne({_id:receipt.purchaseOrderId,shopId:actor.shopId,supplierId:receipt.supplierId}).session(session);
     const logs=await StockLog.find({shopId:actor.shopId,purchaseReceiptId:receipt._id,reason:'PURCHASE_RECEIVED'}).session(session);
-    if(!purchase||logs.length!==receipt.items.length||receipt.items.some(r=>!purchase.items.some(p=>String(p.productId)===String(r.productId)&&p.unitCostMinor===r.unitCostMinor)||!logs.some(l=>String(l.productId)===String(r.productId)&&l.quantityDelta===r.quantity)))throw new apiError(409,'Receipt purchase and stock audit require reconciliation');
+    if(!purchase||logs.length!==receipt.items.length||receipt.items.some(r=>!purchase.items.some(p=>String(p.productId)===String(r.productId)&&p.unitCostMinor===r.unitCostMinor)||!logs.some(l=>String(l.productId)===String(r.productId)&&l.quantityDelta===microsNumber(r.baseQuantityMicros??quantityMicros(r.quantity,false)))))throw new apiError(409,'Receipt purchase and stock audit require reconciliation');
     return post(actor,{requestKey:'supplier-receipt-'+receipt._id,reason:'Received goods '+receipt.reference,occurredAt:receipt.occurredAt.toISOString(),postings:[{accountId:String(cutover.offsetAccountId),debitMinor:receipt.totalMinor,creditMinor:0},{accountId:String(cutover.payableAccountId),debitMinor:0,creditMinor:receipt.totalMinor}]},session,{kind:'PURCHASE_RECEIPT',referenceId:String(receipt._id)});
 }
 
@@ -249,7 +251,7 @@ export async function settleSupplier(actor:Actor,supplierId:string,body:any,kind
     }
     if(kind==='RETURN'){
         if(!Array.isArray(body.items)||!body.items.length||body.items.length>100)throw new apiError(400,'Provide 1 to 100 returned products');
-        const items=body.items.map((r:any)=>{if(!r||!Number.isSafeInteger(r.quantity)||r.quantity<1)throw new apiError(400,'Whole positive return quantities required');return {productId:id(r.productId),quantity:r.quantity};}).sort((a:any,b:any)=>a.productId.localeCompare(b.productId));
+        const items=body.items.map((r:any)=>{if(!r||typeof r.quantity!=='number'||!Number.isFinite(r.quantity)||r.quantity<=0||Math.abs(r.quantity*QUANTITY_SCALE-Math.round(r.quantity*QUANTITY_SCALE))>0.000001)throw new apiError(400,'Enter a positive return quantity with at most six decimal places');return {productId:id(r.productId),quantity:r.quantity};}).sort((a:any,b:any)=>a.productId.localeCompare(b.productId));
         if(new Set(items.map((r:any)=>r.productId)).size!==items.length)throw new apiError(400,'Return each product once per request');
         input={...input,receiptId:id(body.receiptId),items};
     }
@@ -275,12 +277,13 @@ export async function settleSupplier(actor:Actor,supplierId:string,body:any,kind
         items=input.items.map((row:any)=>{
             const line=receipt.items.find((r:any)=>String(r.productId)===row.productId);
             if(!line)throw new apiError(400,'Returned product is not on the original receipt');
-            let returned=0n;
-            for(const event of prior)for(const item of event.items)if(String(item.productId)===row.productId)returned+=(event.kind==='REVERSAL'?-1n:1n)*BigInt(item.quantity);
-            if(returned<0n||returned+BigInt(row.quantity)>BigInt(line.quantity))throw new apiError(409,'Return exceeds received quantity still eligible for return');
-            const value=BigInt(row.quantity)*BigInt(line.unitCostMinor);
-            if(value>BigInt(Number.MAX_SAFE_INTEGER))throw new apiError(400,'Return exceeds safe monetary range');
-            return {...row,name:line.name,unitCostMinor:line.unitCostMinor,totalMinor:Number(value)};
+            const rowMicros=quantityMicros(row.quantity,true,'supplier return quantity');let returned=0n;
+            for(const event of prior)for(const item of event.items)if(String(item.productId)===row.productId)returned+=(event.kind==='REVERSAL'?-1n:1n)*BigInt(quantityMicros(item.quantity,true));
+            if(returned<0n||returned+BigInt(rowMicros)>BigInt(quantityMicros(line.quantity,true)))throw new apiError(409,'Return exceeds received quantity still eligible for return');
+            const baseQuantityMicros=toBaseMicros(rowMicros,{baseNumerator:line.conversionNumerator??1,baseDenominator:line.conversionDenominator??1});
+            if(!line.fractionalQuantity&&baseQuantityMicros%QUANTITY_SCALE!==0)throw new apiError(400,'This product requires whole base-unit quantities');
+            const value=minorForQuantity(line.unitCostMinor,rowMicros);
+            return {...row,unit:line.unit,baseUnit:line.baseUnit,conversionNumerator:line.conversionNumerator??1,conversionDenominator:line.conversionDenominator??1,baseQuantityMicros,name:line.name,unitCostMinor:line.unitCostMinor,totalMinor:value};
         });
         const value=items.reduce((sum,r)=>sum+BigInt(r.totalMinor),0n);if(value>BigInt(Number.MAX_SAFE_INTEGER))throw new apiError(400,'Return exceeds safe monetary range');amountMinor=Number(value);
     }else if(kind==='CREDIT_APPLICATION'){
@@ -306,12 +309,27 @@ export async function settleSupplier(actor:Actor,supplierId:string,body:any,kind
     const settlementId=new mongoose.Types.ObjectId(),stockDirection=kind==='REVERSAL'?1:-1;
     for(const item of items){
         const product=await Product.findOne({_id:item.productId,shopId:actor.shopId}).session(session);
-        if(!product||!Number.isSafeInteger(product.stockQuantity)||product.stockQuantity<0)throw new apiError(409,'Return product or stock requires reconciliation');
-        const next=product.stockQuantity+stockDirection*item.quantity;
-        if(!Number.isSafeInteger(next)||next<0)throw new apiError(409,'Insufficient stock for purchase return');
-        const changed=await Product.updateOne({_id:product._id,shopId:actor.shopId,stockQuantity:product.stockQuantity},{$inc:{stockQuantity:stockDirection*item.quantity}},{session,runValidators:true});
-        if(changed.modifiedCount!==1)throw new apiError(409,'Stock changed; retry the identical supplier request');
-        await StockLog.create([{shopId:actor.shopId,productId:product._id,quantityDelta:stockDirection*item.quantity,reason:kind==='REVERSAL'?'PURCHASE_RETURN_REVERSAL':'PURCHASE_RETURN',supplierSettlementId:settlementId,sourceReceiptId:receipt._id,purchaseReference:receipt.purchaseReference,receivingReference:receipt.reference,createdBy:user._id,createdAt:occurredAt,updatedAt:new Date()}],{session});
+        if(!product)throw new apiError(409,'Return product or stock requires reconciliation');
+        const currentMicros=stockMicros(product.stockQuantity),baseMicros=Number.isSafeInteger(item.baseQuantityMicros)?item.baseQuantityMicros:quantityMicros(item.quantity,false),nextMicros=currentMicros+stockDirection*baseMicros;
+        if(nextMicros<0)throw new apiError(409,'Insufficient stock for purchase return');
+        const currentAverage=Number.isSafeInteger(product.averageCostMinor)?product.averageCostMinor!:null;
+        let nextAverage=currentAverage;
+        if(stockDirection>0){
+            const returnedCost=item.unitCostMinor;
+            if(!Number.isSafeInteger(returnedCost)||returnedCost<0)throw new apiError(409,'Original purchase cost requires reconciliation');
+            const costBase=costPerBaseMinor(item.totalMinor,baseMicros);
+            if(currentMicros===0)nextAverage=costBase;
+            else if(currentAverage!==null){
+                const total=currentMicros+baseMicros;
+                const numerator=BigInt(currentMicros)*BigInt(currentAverage)+BigInt(baseMicros)*BigInt(costBase);
+                nextAverage=Number((numerator+BigInt(Math.floor(total/2)))/BigInt(total));
+                if(!Number.isSafeInteger(nextAverage))throw new apiError(409,'Average inventory cost exceeds the safe money range');
+            }
+        }
+        const changed=await Product.findOneAndUpdate({_id:product._id,shopId:actor.shopId,stockQuantity:product.stockQuantity,averageCostMinor:currentAverage},
+            {$set:{stockQuantity:microsNumber(nextMicros),averageCostMinor:nextAverage}},{session,new:true,runValidators:true});
+        if(!changed)throw new apiError(409,'Stock changed; retry the identical supplier request');
+        await StockLog.create([{shopId:actor.shopId,productId:product._id,quantityDelta:stockDirection*microsNumber(baseMicros),...(item.unit?{unit:item.unit}:{}),...(item.baseUnit?{baseUnit:item.baseUnit}:{}),...(item.conversionNumerator?{conversionNumerator:item.conversionNumerator}:{}),...(item.conversionDenominator?{conversionDenominator:item.conversionDenominator}:{}),reason:kind==='REVERSAL'?'PURCHASE_RETURN_REVERSAL':'PURCHASE_RETURN',supplierSettlementId:settlementId,sourceReceiptId:receipt._id,purchaseReference:receipt.purchaseReference,receivingReference:receipt.reference,createdBy:user._id,createdAt:occurredAt,updatedAt:new Date()}],{session});
     }
     const [settlement]=await SupplierSettlement.create([{_id:settlementId,shopId:actor.shopId,supplierId:supplierIdValue,kind,reference:reference||await nextReference(actor.shopId,({PAYMENT:'SP',RETURN:'SR',REFUND:'SF',CREDIT_APPLICATION:'SC',REVERSAL:'SX'} as const)[kind],SupplierSettlement,session),requestKey,requestHash,reason,occurredAt,recordedAt:new Date(),amountMinor,payableAccountId:cutover.payableAccountId,offsetAccountId,items,
         ...(original&&original.payableReductionMinor===undefined?{}:{payableReductionMinor,creditMovementMinor}),...(creditAccountId?{creditAccountId}:{}),

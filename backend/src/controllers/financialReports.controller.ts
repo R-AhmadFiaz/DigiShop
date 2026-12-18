@@ -13,8 +13,9 @@ import {GoodsReceipt} from '../models/goodsReceipt.model.js';
 import {StockLog} from '../models/stockLog.model.js';
 import * as accounts from '../utils/businessAccounts.js';
 import {invoiceAccountingEnabled} from '../utils/invoiceAccountingIntegration.js';
+import {reportMinor, reportRange, reportSales, reportProfit, reportAssets} from '../utils/financialReports.js';
+import {stockMicros,QUANTITY_SCALE} from '../utils/quantityUnits.js';
 import {moneyMinor} from '../utils/invoiceAccounting.js';
-import {reportMinor, reportRange, reportSales} from '../utils/financialReports.js';
 import {position} from './capital.controller.js';
 import {asyncHandler} from '../utils/asyncHandler.js';
 import {apiError} from '../utils/apiError.js';
@@ -44,14 +45,15 @@ export const financialReports = asyncHandler(async (req, res) => {
         const enabled = invoiceAccountingEnabled();
         const postedStatus = accountingMode()==='INTEGRATION_TEST'?'POSTED_TEST':'POSTED';
         const requireAccounting = () => { if (!enabled) throw new apiError(409, 'Activated, prepared accounting is required; financial balances are unavailable'); };
+        let originals:any[]=[]; let events:any[]=[]; let legacy:any[]=[]; let cancellations:any[]=[];
         const sales = await section(async () => {
-            const originals = await bounded(Order.find({shopId, type: 'INVOICE', status: {$in: ['PENDING', 'DELIVERED', 'CANCELLED']}, createdAt: salesDates}), session);
-            const events = await bounded(InvoiceAdjustment.find({shopId, kind: {$in: ['ADJUSTMENT', 'CANCELLATION']}, occurredAt: salesDates}), session);
-            const cancellations = await bounded(InvoiceAdjustment.find({shopId, kind: 'CANCELLATION', orderId: {$in: originals.map(r => r._id)}}).select('orderId'), session);
+            originals = await bounded(Order.find({shopId, type: 'INVOICE', status: {$in: ['PENDING', 'DELIVERED', 'CANCELLED']}, createdAt: salesDates}), session);
+            events = await bounded(InvoiceAdjustment.find({shopId, kind: {$in: ['ADJUSTMENT', 'CANCELLATION']}, occurredAt: salesDates}), session);
+            cancellations = await bounded(InvoiceAdjustment.find({shopId, kind: 'CANCELLATION', orderId: {$in: originals.map(r => r._id)}}).select('orderId'), session);
             const ids = events.map(e => e.orderId);
             const linked = await bounded(Order.find({shopId, type: 'INVOICE', _id: {$in: ids}}).select('_id'), session);
             if (events.some(e => !linked.some(o => String(o._id) === String(e.orderId)))) throw new apiError(409, 'Unlinked sales events require reconciliation');
-            const legacy = await bounded(Order.find({shopId, type: 'INVOICE', status: 'CANCELLED', cancellationMode: 'LEGACY', cancelledAt: salesDates}), session);
+            legacy = await bounded(Order.find({shopId, type: 'INVOICE', status: 'CANCELLED', cancellationMode: 'LEGACY', cancelledAt: salesDates}), session);
             return reportSales(originals, events, legacy, new Set(cancellations.map(e => String(e.orderId))));
         });
         if(cleanCutoff){sales.financialStartAt=cleanCutoff;sales.coverageMessage='Clean-start financial sales exclude invoices at or before the opening cutoff. Original Sales and AI histories remain unchanged and may include demo activity.';}
@@ -118,20 +120,40 @@ export const financialReports = asyncHandler(async (req, res) => {
             return {status: postedStatus, ...await position(shopId, undefined, session), entries};
         });
         const inventory = await section(async () => {
-            const rows = await bounded(Product.find({shopId}).select('name unit stockQuantity costPrice').sort({name: 1, _id: 1}), session);
-            let value = 0n; const entries = rows.map(row => {
-                if (!Number.isSafeInteger(row.stockQuantity) || row.stockQuantity < 0) throw new apiError(409, 'Stock quantities require reconciliation');
-                const estimate = BigInt(row.stockQuantity) * BigInt(moneyMinor(row.costPrice)); value += estimate;
-                return {id: row._id, name: row.name, unit: row.unit, quantity: row.stockQuantity, referenceValueMinor: reportMinor(estimate)};
+            const rows = await bounded(Product.find({shopId}).select('name unit stockQuantity averageCostMinor costPrice').sort({name: 1, _id: 1}), session);
+            let value = 0n, complete=true,weighted=true; const entries = rows.map(row => {
+                const quantityMicros=stockMicros(row.stockQuantity);
+                if(row.stockQuantity===0)return {id:row._id,name:row.name,unit:row.unit,quantity:0,averageCostMinor:null,valueMinor:0,valuationSource:'NO_STOCK'};
+                let unitCost=Number.isSafeInteger(row.averageCostMinor)&&row.averageCostMinor>=0?row.averageCostMinor:null,valuationSource='WEIGHTED_AVERAGE';
+                if(unitCost===null){try{unitCost=moneyMinor(row.costPrice);valuationSource='LEGACY_REFERENCE';weighted=false;}catch{complete=false;return {id:row._id,name:row.name,unit:row.unit,quantity:row.stockQuantity,averageCostMinor:null,valueMinor:null,valuationSource:'UNAVAILABLE'};}}
+                const estimate = (BigInt(quantityMicros) * BigInt(unitCost)+BigInt(QUANTITY_SCALE/2))/BigInt(QUANTITY_SCALE); value += estimate;
+                return {id: row._id, name: row.name, unit: row.unit, quantity: row.stockQuantity, averageCostMinor:unitCost, valueMinor: reportMinor(estimate),valuationSource};
             });
-            return {status: 'PROVISIONAL', referenceValueMinor: reportMinor(value), entries, message: 'Current quantities multiplied by current product costs: reference estimate only, not historical valuation or cost of goods sold.'};
+            return {status: complete?(weighted?'RECORDED':'PROVISIONAL'):'INCOMPLETE', referenceValueMinor: complete?reportMinor(value):null, entries,
+                message:!complete?'Some stock has no usable cost reference; the total is withheld.':weighted?'Inventory is valued at current perpetual weighted-average cost.':'Legacy stock without a weighted-average cost uses its saved cost price as a provisional reference.'};
         });
         const setup = await BusinessSetup.findOne({shopId, state: 'CONFIRMED'}).select('input.cutoffAt review.evidence.totals').session(session).lean();
         const valuationEvidence={invoicesInRange:await Order.countDocuments({shopId,type:'INVOICE',createdAt:dates}).session(session),
             receiptCostRecordsInRange:await GoodsReceipt.countDocuments({shopId,occurredAt:dates}).session(session),
             quantityOnlyStockRecordsInRange:await StockLog.countDocuments({shopId,createdAt:dates}).session(session),
-            costAtSaleSnapshots:false,continuousCostedStockLedger:false};
-        return {currency: 'PKR', asOf: new Date(), range: {from: range.start, to: range.end, convention: 'UTC; start inclusive, end exclusive'}, coverage: 'Posted accounting covers confirmed openings and supported posted events; unposted historical activity is excluded. Date filters apply to sales, expenses and cash statements. Debt, capital and inventory are current snapshots.', sales, expenses, cashBank, customers, suppliers, capital, inventory, opening: setup ? {status: 'HISTORICAL', cutoffAt: (setup.input as any)?.cutoffAt, totals: (setup.review as any)?.evidence?.totals} : null, profit: {status: 'UNAVAILABLE', evidence:valuationEvidence, message: 'Sales do not snapshot cost at sale. Opening stock, manual stock changes, purchase costs and damaged returns do not form a complete costed inventory ledger. Historical cost of goods sold and profit cannot be calculated reliably.'}};
+            costAtSaleSnapshots:true,continuousCostedStockLedger:inventory.status==='RECORDED'};
+        let assets:any;
+        try{
+            if(inventory.status!=='RECORDED'||customers.status!=='RECONCILED'||suppliers.status!==postedStatus||cashBank.status!==postedStatus||
+                (cashBank.entries??[]).some((a:any)=>a.status!==postedStatus||!Number.isSafeInteger(a.currentBalanceMinor))||
+                !Number.isSafeInteger(customers.debtMinor)||!Number.isSafeInteger(suppliers.creditMinor))
+                throw new apiError(409,'Current cash, receivable, inventory or supplier-credit evidence is incomplete');
+            const cashMinor=reportMinor((cashBank.entries as any[]).reduce((sum:bigint,a:any)=>sum+BigInt(a.currentBalanceMinor),0n));
+            assets=reportAssets(cashMinor,customers.debtMinor,inventory.referenceValueMinor,suppliers.creditMinor);
+        }catch(error){if(!(error instanceof apiError)||error.statusCode!==409)throw error;assets={status:'UNAVAILABLE',message:error.message};}
+        let profit:any;
+        try{
+            if(sales.status!=='RECORDED')throw new apiError(409,'Sales evidence is incomplete; profit cannot be confirmed');
+            if(expenses.status==='UNAVAILABLE')throw new apiError(409,'Operating expense coverage is unavailable; net profit cannot be confirmed');
+            const included=originals.filter(o=>o.status!=='CANCELLED'||(o.cancellationMode==='LEGACY'&&o.cancelledAt)||cancellations.some(c=>String(c.orderId)===String(o._id)));
+            profit={...reportProfit(included,events,legacy,sales.revenueMinor,expenses.netMinor??0,cancellations.length?new Set(cancellations.map(c=>String(c.orderId))):new Set<string>()),evidence:valuationEvidence};
+        }catch(error){if(!(error instanceof apiError)||error.statusCode!==409)throw error;profit={status:'UNAVAILABLE',evidence:valuationEvidence,message:error.message};}
+        return {currency: 'PKR', asOf: new Date(), range: {from: range.start, to: range.end, convention: 'UTC; start inclusive, end exclusive'}, coverage: 'Posted accounting covers confirmed openings and supported posted events; unposted historical activity is excluded. Date filters apply to sales, expenses and cash statements. Debt, capital and inventory are current snapshots.', sales, expenses, cashBank, customers, suppliers, capital, inventory, assets, opening: setup ? {status: 'HISTORICAL', cutoffAt: (setup.input as any)?.cutoffAt, totals: (setup.review as any)?.evidence?.totals} : null, profit};
     });
     res.status(200).json(new apiResponse(200, data, 'Financial reports'));
 });

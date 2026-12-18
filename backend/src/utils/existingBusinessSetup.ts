@@ -14,6 +14,7 @@ import {moneyMinor,safeMinor} from './invoiceAccounting.js';
 import {invoiceAccountingEnabled} from './invoiceAccountingIntegration.js';
 import {apiError} from './apiError.js';
 import {Shop} from '../models/shop.model.js';
+import {stockMicros,minorForQuantity} from './quantityUnits.js';
 
 export function setupId(value:unknown){if(typeof value!=='string'||!/^[a-f\d]{24}$/i.test(value))throw new apiError(400,'Valid setup selection required');return value.toLowerCase();}
 export function setupText(value:unknown,max:number){if(typeof value!=='string'||!value.trim()||value.length>max)throw new apiError(400,'Provide valid setup details');return value.trim();}
@@ -65,9 +66,12 @@ export async function setupEvidence(actor:any,input:any,session:mongoose.ClientS
     let inventoryMinor=0n,debtMinor=0n,creditMinor=0n,cashMinor=0n,payableMinor=0n;
     for(const p of products){
         let value:number|null=null;
-        try{if(!Number.isSafeInteger(p.stockQuantity)||p.stockQuantity<0)throw new apiError(409,'Invalid stock quantity');value=safeMinor(signed(BigInt(p.stockQuantity)*BigInt(moneyMinor(p.costPrice))));inventoryMinor+=BigInt(value);}catch(error){if(!(error instanceof apiError))throw error;blockers.push('Review quantity/cost precision for '+p.name);}
+        let quantityMicros=0;const averageCost=p.averageCostMinor;let unitCostMinor=typeof averageCost==='number'&&Number.isSafeInteger(averageCost)&&averageCost>=0?averageCost:null;
+        const valuationSource=unitCostMinor===null?'LEGACY_REFERENCE':'WEIGHTED_AVERAGE';
+        if(unitCostMinor===null&&Number.isFinite(p.costPrice)&&p.costPrice>=0){try{unitCostMinor=moneyMinor(p.costPrice);}catch{/* Missing/invalid reference cost stays unavailable. */}}
+        try{quantityMicros=stockMicros(p.stockQuantity);if(quantityMicros>0&&unitCostMinor===null)throw new apiError(409,'Inventory cost basis unavailable');value=quantityMicros===0?0:safeMinor(signed(BigInt(minorForQuantity(unitCostMinor!,quantityMicros))));inventoryMinor+=BigInt(value);}catch(error){if(!(error instanceof apiError))throw error;value=null;unitCostMinor=null;blockers.push('Review weighted-average quantity/cost for '+p.name);}
         if(cutoff&&p.updatedAt>cutoff)blockers.push('Product changed after the proposed cutoff: '+p.name+'. Choose a current cutoff and review again.');
-        inventory.push({_id:p._id,name:p.name,quantity:p.stockQuantity,unitCostMinor:value===null?null:moneyMinor(p.costPrice),valueMinor:value});
+        inventory.push({_id:p._id,name:p.name,quantity:p.stockQuantity,unitCostMinor:value===null?null:unitCostMinor,valueMinor:value,valuationSource});
     }
     for(const c of customers){
         let report:any;try{report=await accounts.reconcileBusinessCustomer(actor,String(c._id),session);debtMinor+=BigInt(report.debtMinor);creditMinor+=BigInt(report.storeCreditMinor);}catch(error){if(!(error instanceof apiError))throw error;report={reconciled:false,issues:[{code:'INVALID_EXISTING_BALANCE'}],debtMinor:null,storeCreditMinor:null};}
@@ -138,7 +142,13 @@ export async function setupEvidence(actor:any,input:any,session:mongoose.ClientS
 export async function applySetup(actor:any,setup:any,evidence:any,session:mongoose.ClientSession){
     const input=setup.input,at=input.cutoffAt,reason=input.reason;
     // Claim reviewed existing records without altering quantities, prices or balances.
-    for(const row of evidence.inventory){const p=await Product.findOne({_id:row._id,shopId:actor.shopId}).session(session);if(!p||p.stockQuantity!==row.quantity||moneyMinor(p.costPrice)!==row.unitCostMinor)throw new apiError(409,'Inventory changed; review again');await Product.updateOne({_id:p._id,shopId:actor.shopId},{$set:{updatedAt:new Date(Math.max(Date.now(),+p.updatedAt+1))}},{session,timestamps:false});}
+    for(const row of evidence.inventory){
+        const p=await Product.findOne({_id:row._id,shopId:actor.shopId}).session(session);
+        if(!p)throw new apiError(409,'Inventory changed; review again');
+        const current=Number.isSafeInteger(p.averageCostMinor)?p.averageCostMinor:Number.isFinite(p.costPrice)&&p.costPrice>=0?moneyMinor(p.costPrice):null;
+        if(p.stockQuantity!==row.quantity||current!==row.unitCostMinor)throw new apiError(409,'Inventory changed; review again');
+        await Product.updateOne({_id:p._id,shopId:actor.shopId},{$set:{updatedAt:new Date(Math.max(Date.now(),+p.updatedAt+1))}},{session,timestamps:false});
+    }
     for(const row of evidence.customers){const c=await Customer.findOne({_id:row._id,shopId:actor.shopId}).session(session);if(!c)throw new apiError(409,'Customer changed; review again');await Customer.updateOne({_id:c._id,shopId:actor.shopId},{$set:{updatedAt:new Date(Math.max(Date.now(),+(c as any).updatedAt+1))}},{session,timestamps:false});}
     const ensure=(kind:any,code:string,name:string,entityId?:string)=>accounts.createFinancialAccount(actor,{kind,code,name,...(entityId?{entityId}:{})},session);
     const equity=await ensure('OPENING_EQUITY','EXISTING_SETUP_EQUITY','Unallocated existing business equity');

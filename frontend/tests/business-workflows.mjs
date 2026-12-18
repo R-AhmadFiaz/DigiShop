@@ -11,6 +11,7 @@ import {unifiedPOSChecks} from './unified-pos-browser.js';
 import {keyboardSalesChecks} from './keyboard-sales-browser.js';
 import {mobileChecks} from './mobile-browser-checks.js';
 import {supplierSearchChecks} from './supplier-search-browser.js';
+import {unitAcceptanceChecks} from './unit-acceptance-browser.js';
 
 const backend=path.resolve('../backend');
 const invoiceSuite=process.argv.includes('--invoices');
@@ -85,6 +86,12 @@ if(process.argv.includes('--keyboard'))source=source.replace('  const evidence={
 if(process.argv.includes('--navigation'))source=source.replace('  const evidence={passed:',posNavigationChecks+'  const evidence={passed:');
 if(process.argv.includes('--unified'))source=source.replace('  const evidence={passed:',unifiedPOSChecks+'  const evidence={passed:');
 if(process.argv.includes('--screenshots')&&!invoiceSuite)source=source.replace('  const evidence={passed:',screenshotChecks+'  const evidence={passed:');
+if(process.argv.includes('--units')&&!invoiceSuite){
+  if(process.argv.includes('--units-only')){
+    source=source.replace("  pass('real cookie login, supplier creation UI and category/product creation APIs');","  pass('real cookie login, supplier creation UI and category/product creation APIs');\n"+unitAcceptanceChecks+"\n  throw Object.assign(new Error('unit acceptance complete'),{code:'DIGISHOP_UNITS_DONE'});");
+    source=source.replace("}catch(error){console.error('SUPPLIER INTEGRATION FAILED:',error.stack);if(socket?.readyState===1)try{console.error('ACTUAL UI:',await evaluate('document.body.innerText'));}catch{}console.error('Browser errors:',errors);console.error('Passed:',passed);process.exitCode=1;}\nfinally{","}catch(error){if(error?.code==='DIGISHOP_UNITS_DONE'){console.log('UNIT ACCEPTANCE ONLY COMPLETE');}else{console.error('SUPPLIER INTEGRATION FAILED:',error.stack);if(socket?.readyState===1)try{console.error('ACTUAL UI:',await evaluate('document.body.innerText'));}catch{}console.error('Browser errors:',errors);console.error('Passed:',passed);process.exitCode=1;}}\nfinally{");
+  }else source=source.replace('  const evidence={passed:',unitAcceptanceChecks+'  const evidence={passed:');
+}
 // Keep test evidence in the frontend repository too.
 source=source.replaceAll("'tests/artifacts'",JSON.stringify(path.resolve('tests/artifacts')))
   .replaceAll("'tests/artifacts/supplier-phase5a-evidence.json'",JSON.stringify(path.resolve('tests/artifacts/readability-workflows.json')));

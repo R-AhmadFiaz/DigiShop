@@ -20,6 +20,7 @@ import {invoiceTotals, moneyMinor, moneyMajor, safeMinor} from '../utils/invoice
 import {changeStoreCredit} from '../utils/invoiceSettlement.js';
 import {invoiceEligibility} from './invoiceAdjustment.controller.js';
 import {invoiceAccountingEnabled, invoiceCashRouting, requireAccountingShopUser, recordIntegratedSale, throwAccountingTransactionError} from '../utils/invoiceAccountingIntegration.js';
+import {conversionFor,quantityMicros,toBaseMicros,microsNumber,stockMicros,minorForQuantity,priceForConversion,QUANTITY_SCALE,costPerBaseMinor} from '../utils/quantityUnits.js';
 
 
 
@@ -52,12 +53,13 @@ export const createOrder = asyncHandler(async(req: Request, res: Response) => {
         requireAccountingShopUser(req.user)
         if (typeof requestKey !== 'string' || !/^[\w-]{8,100}$/.test(requestKey)) throw new apiError(400, 'Accounting sale requires a valid request key')
     }
+    if(requestKey!==undefined&&(typeof requestKey!=='string'||!/^[\w-]{8,100}$/.test(requestKey)))throw new apiError(400,'Stable sale request key required');
     const routing = accounting ? invoiceCashRouting(req.body) : undefined
     if (creditMinor && (!['OWNER', 'CASHIER'].includes(req.user.role) || !mongoose.isValidObjectId(customerId) ||
         typeof requestKey !== 'string' || !/^[\w-]{8,100}$/.test(requestKey))) {
         throw new apiError(400, 'Store credit requires a customer and valid request key')
     }
-    const creditHash = creditMinor || accounting ? createHash('sha256').update(JSON.stringify({userID: String(userID),
+    const creditHash = creditMinor || accounting || requestKey ? createHash('sha256').update(JSON.stringify({userID: String(userID),
         items, saleType, discountType, discountValue, paidAmount, customerId, creditAmount,
         ...(accounting ? {cashRouting: routing} : {})})).digest('hex') : ''
 
@@ -92,7 +94,7 @@ export const createOrder = asyncHandler(async(req: Request, res: Response) => {
         }
 
         const hasValidProductId = typeof item.productId === 'string' && item.productId.trim() !== ''
-        const hasValidquantity = typeof item.quantity === 'number' && item.quantity > 0 && Number.isInteger(item.quantity)
+        const hasValidquantity = typeof item.quantity === 'number' && Number.isFinite(item.quantity) && item.quantity > 0 && Math.abs(item.quantity*QUANTITY_SCALE-Math.round(item.quantity*QUANTITY_SCALE))<0.000001
 
         if (!hasValidProductId || !hasValidquantity) {
             throw new apiError(
@@ -121,6 +123,15 @@ try {
             return res.status(200).json(new apiResponse(200, saved, 'Sale already recorded'))
         }
     }
+    if(requestKey&&!creditMinor&&!accounting){
+        const replay=await Order.findOne({shopId,requestKey}).select('+requestKey +requestHash').session(session);
+        if(replay){
+            if(replay.requestHash!==creditHash||String(replay.createdBy)!==String(userID))throw new apiError(409,'Sale request key already used for different details');
+            await session.abortTransaction();
+            const responseOrder=replay.toObject();delete (responseOrder as any).requestKey;delete (responseOrder as any).requestHash;
+            return res.status(200).json(new apiResponse(200,responseOrder,'Sale already recorded'));
+        }
+    }
 
     let discountAmount = 0
     
@@ -137,27 +148,15 @@ try {
 
     // const product = await Product.findById(item.productId)
     
-    const updatedproduct = await Product.findOneAndUpdate(
-        {
-            _id: item.productId,
-            stockQuantity: {$gte: item.quantity},
-            shopId
-
-        },
-        {
-            $inc: {stockQuantity: -item.quantity}
-        },
-        {
-            new: true,
-            session
-
-        }
-              
-    )
-
-    if (!updatedproduct) {
-        throw new apiError(404, 'Stock is not enough')
-    }
+    const candidate=await Product.findOne({_id:item.productId,shopId}).session(session);
+    if(!candidate)throw new apiError(404,'Product not found in shop');
+    const conversion=conversionFor(candidate,item.unit??candidate.unit,'selling'),enteredMicros=quantityMicros(item.quantity,true,'sale quantity'),baseQuantityMicros=toBaseMicros(enteredMicros,conversion);
+    if(!candidate.fractionalQuantity&&baseQuantityMicros%QUANTITY_SCALE!==0)throw new apiError(400,'This product requires whole base-unit quantities');
+    const currentStockMicros=stockMicros(candidate.stockQuantity);
+    if(currentStockMicros<baseQuantityMicros)throw new apiError(409,'Stock is not enough');
+    const updatedproduct=await Product.findOneAndUpdate({_id:candidate._id,shopId,stockQuantity:candidate.stockQuantity,averageCostMinor:candidate.averageCostMinor??null},
+        {$set:{stockQuantity:microsNumber(currentStockMicros-baseQuantityMicros)}},{new:true,session});
+    if(!updatedproduct)throw new apiError(409,'Stock changed; retry the same sale request');
 
     if (saleType == 'RETAIL') {
         
@@ -179,17 +178,22 @@ try {
    
 
 
-    const rate=invoiceItemRate(item,saleType==='WHOLESALE'?updatedproduct.wholesalePrice!:updatedproduct.retailPrice)
-    itemTotal=moneyMajor(safeMinor(moneyMinor(rate.unitPrice)*item.quantity))
+    const basePrice=saleType==='WHOLESALE'?updatedproduct.wholesalePrice!:updatedproduct.retailPrice;
+    const convertedPrice=moneyMajor(priceForConversion(moneyMinor(basePrice),conversion));
+    const rate=invoiceItemRate(item,convertedPrice)
+    itemTotal=moneyMajor(minorForQuantity(moneyMinor(rate.unitPrice),enteredMicros))
     subtotal += itemTotal
 
     processedItems.push({
 
         name: updatedproduct.name,
         brand: updatedproduct.brand,
-        unit: updatedproduct.unit,
+        unit: conversion.unit, baseUnit:updatedproduct.unit,
         productId: updatedproduct._id,
         quantity: item.quantity,
+        baseQuantityMicros,conversionNumerator:conversion.baseNumerator,conversionDenominator:conversion.baseDenominator,
+        fractionalQuantity:!!updatedproduct.fractionalQuantity,
+        unitCostMinor: updatedproduct.averageCostMinor ?? null,
         ...rate
 
     }) 
@@ -213,7 +217,7 @@ try {
         discountAmount = discountValue
     }
 
-    if(items.some((i:any)=>i.unitPrice!==undefined||i.itemDiscount!==undefined)){const t=invoiceTotals(processedItems,discountType,discountValue);subtotal=moneyMajor(t.subtotalMinor);discountAmount=moneyMajor(t.discountMinor);}
+    {const t=invoiceTotals(processedItems,discountType,discountValue);subtotal=moneyMajor(t.subtotalMinor);discountAmount=moneyMajor(t.discountMinor);}
     totalPrice = subtotal - discountAmount
     if (!Number.isFinite(totalPrice) || paidAmount > totalPrice) {
         throw new apiError(400, 'Paid amount cannot exceed final total')
@@ -269,6 +273,7 @@ const [createOrder] = await Order.create([{
     customerId,
     shopId,
     invoiceNo
+    ,...(requestKey?{requestKey,requestHash:creditHash}:{})
 
 
 
@@ -287,7 +292,8 @@ for (const item of processedItems) {
 
     await StockLog.create([{
         productId: item.productId,
-        quantityDelta: -item.quantity,
+        quantityDelta: -microsNumber(item.baseQuantityMicros!),
+        ...(item.unit?{unit:item.unit}:{}),...(item.baseUnit?{baseUnit:item.baseUnit}:{}),...(item.conversionNumerator?{conversionNumerator:item.conversionNumerator}:{}),...(item.conversionDenominator?{conversionDenominator:item.conversionDenominator}:{}),
         referenceId: createOrder._id,
         createdBy: userID,
         reason: 'Ordered Created',
@@ -365,11 +371,12 @@ if (accounting) {
 }
 await session.commitTransaction()
 
+const responseOrder=typeof createOrder.toObject==='function'?createOrder.toObject():{...createOrder};delete (responseOrder as any).requestKey;delete (responseOrder as any).requestHash;
 return res.status(201)
 .json(
     new apiResponse(
         201,
-        createOrder,
+        responseOrder,
         'Order Created Successfully'
     )
 )
@@ -381,8 +388,8 @@ return res.status(201)
         if (session.inTransaction()) await session.abortTransaction().catch(() => {})
         throwAccountingTransactionError(error)
     } else await session.abortTransaction()
-    if ((creditMinor || accounting) && ((error as any)?.code === 11000 || (error as any)?.code === 112 || (error as any)?.hasErrorLabel?.('TransientTransactionError'))) {
-        throw new apiError(409, 'Concurrent credit sale; retry the same request key')
+    if ((creditMinor || accounting || requestKey) && ((error as any)?.code === 11000 || (error as any)?.code === 112 || (error as any)?.hasErrorLabel?.('TransientTransactionError'))) {
+        throw new apiError(409, 'Concurrent sale; retry the same request key')
     }
     if (error instanceof apiError) {
         throw error
@@ -448,18 +455,16 @@ export const cancelOrder = asyncHandler(async(req: Request, res: Response) => {
         
         
         for (const item of orderInDb.items) {
-            const restoredProduct = await Product.findOneAndUpdate(
-                
-                    {_id: item.productId, shopId},
-                    {
-                        $inc: {stockQuantity: item.quantity}
-                    },
-                    {
-                        new: true,
-                        session
-                    }
-                
-            )
+            const existing=await Product.findOne({_id:item.productId,shopId}).session(session);
+            if(!existing)throw new apiError(409,'Cannot restore stock: product missing from shop');
+            const baseMicros=Number(item.baseQuantityMicros??quantityMicros(item.quantity,false)),oldMicros=stockMicros(existing.stockQuantity),nextMicros=oldMicros+baseMicros,currentAverage=Number.isSafeInteger(existing.averageCostMinor)?Number(existing.averageCostMinor):null;
+            let nextAverage=currentAverage;
+            if(!Number.isSafeInteger(item.unitCostMinor))nextAverage=null;
+            else if(oldMicros===0)nextAverage=item.unitCostMinor!;
+            else if(currentAverage!==null){const value=BigInt(oldMicros)*BigInt(currentAverage)+BigInt(baseMicros)*BigInt(Number(item.unitCostMinor)),rounded=(value+BigInt(nextMicros/2))/BigInt(nextMicros);if(rounded>BigInt(Number.MAX_SAFE_INTEGER))throw new apiError(409,'Average inventory cost exceeds safe range');nextAverage=Number(rounded);}
+            else nextAverage=null;
+            const restoredProduct=await Product.findOneAndUpdate({_id:item.productId,shopId,stockQuantity:existing.stockQuantity,averageCostMinor:existing.averageCostMinor??null},
+                {$set:{stockQuantity:microsNumber(nextMicros),averageCostMinor:nextAverage}},{new:true,session});
 
              if (!restoredProduct) {
                  throw new apiError(409, "Cannot restore stock: product missing from shop")
@@ -467,7 +472,8 @@ export const cancelOrder = asyncHandler(async(req: Request, res: Response) => {
 
              await StockLog.create([{
                 productId: item.productId,
-                quantityDelta: item.quantity,
+                quantityDelta: microsNumber(baseMicros),
+                ...(item.unit?{unit:item.unit}:{}),...(item.baseUnit?{baseUnit:item.baseUnit}:{}),...(item.conversionNumerator?{conversionNumerator:item.conversionNumerator}:{}),...(item.conversionDenominator?{conversionDenominator:item.conversionDenominator}:{}),
                 reason: 'Order get cancelled',
                 referenceId: orderInDb._id,
                 createdBy: userID,
@@ -625,7 +631,7 @@ export const createQuotation = asyncHandler(async(req: Request, res: Response) =
     if(!['NONE','FIXED','PERCENTAGE'].includes(discountType)||typeof discountValue!=='number'||!Number.isFinite(discountValue)||discountValue<0||(discountType==='NONE'&&discountValue!==0))throw new apiError(400,'Required valid discount value');
     for (const item of items) {
         
-         if (!item || typeof item !== 'object' || !Number.isSafeInteger(item.quantity) || !item.productId || item.quantity < 1) {
+         if (!item || typeof item !== 'object' || typeof item.quantity!=='number'||!Number.isFinite(item.quantity)||item.quantity<=0||Math.abs(item.quantity*QUANTITY_SCALE-Math.round(item.quantity*QUANTITY_SCALE))>0.000001||!item.productId) {
             throw new apiError(400, 'ALL fields are required')
         }
     }
@@ -643,6 +649,8 @@ export const createQuotation = asyncHandler(async(req: Request, res: Response) =
             throw new apiError(404, 'Product not found')
             
         }
+        const conversion=conversionFor(product,item.unit??product.unit,'selling'),enteredMicros=quantityMicros(item.quantity,true,'quotation quantity'),baseMicros=toBaseMicros(enteredMicros,conversion);
+        if(!product.fractionalQuantity&&baseMicros%QUANTITY_SCALE!==0)throw new apiError(400,'This product requires whole base-unit quantities');
 
         if (saleType === 'RETAIL') {
             itemTotal = item.quantity * product.retailPrice
@@ -658,15 +666,16 @@ export const createQuotation = asyncHandler(async(req: Request, res: Response) =
             
         }
 
-        const rate=invoiceItemRate(item,saleType==='WHOLESALE'?product.wholesalePrice!:product.retailPrice)
-        itemTotal=moneyMajor(safeMinor(moneyMinor(rate.unitPrice)*item.quantity))
+        const basePrice=saleType==='WHOLESALE'?product.wholesalePrice!:product.retailPrice;
+        const rate=invoiceItemRate(item,moneyMajor(priceForConversion(moneyMinor(basePrice),conversion)))
+        itemTotal=moneyMajor(minorForQuantity(moneyMinor(rate.unitPrice),enteredMicros))
         subtotal += itemTotal
 
         processedItems.push({
 
             productId: product._id,
             quantity: item.quantity,
-            ...rate, name:product.name, brand:product.brand, unit:product.unit
+            ...rate, name:product.name, brand:product.brand, unit:conversion.unit,baseUnit:product.unit,fractionalQuantity:!!product.fractionalQuantity,baseQuantityMicros:baseMicros,conversionNumerator:conversion.baseNumerator,conversionDenominator:conversion.baseDenominator
 
         })
         
@@ -687,7 +696,7 @@ export const createQuotation = asyncHandler(async(req: Request, res: Response) =
     }
 
 
-    if(items.some((i:any)=>i.unitPrice!==undefined||i.itemDiscount!==undefined)){const t=invoiceTotals(processedItems,discountType,discountValue);subtotal=moneyMajor(t.subtotalMinor);discountAmount=moneyMajor(t.discountMinor);}
+    {const t=invoiceTotals(processedItems,discountType,discountValue);subtotal=moneyMajor(t.subtotalMinor);discountAmount=moneyMajor(t.discountMinor);}
     totalCost = subtotal - discountAmount
 
     if (!processedItems || processedItems.length == 0) {
@@ -767,10 +776,11 @@ export const updateQuotationToInvoice = asyncHandler(async(req: Request, res: Re
         if (typeof requestKey !== 'string' || !/^[\w-]{8,100}$/.test(requestKey)) throw new apiError(400, 'Accounting conversion requires a valid request key')
         if (req.body.creditRedeemedAmount !== undefined) throw new apiError(400, 'Use creditAmount for quotation conversion store credit')
     }
+    if(requestKey!==undefined&&(typeof requestKey!=='string'||!/^[\w-]{8,100}$/.test(requestKey)))throw new apiError(400,'Stable conversion request key required');
     const creditMinor = accounting ? moneyMinor(req.body.creditAmount ?? 0) : 0
     if (creditMinor && !mongoose.isValidObjectId(customerId)) throw new apiError(400, 'Store credit requires a customer from this shop')
     const routing = accounting ? invoiceCashRouting(req.body) : undefined
-    const requestHash = accounting ? createHash('sha256').update(JSON.stringify({userID: String(userID), quotationId: String(quotationId), customerId, paidAmount, cashRouting: routing,
+    const requestHash = accounting || requestKey ? createHash('sha256').update(JSON.stringify({userID: String(userID), quotationId: String(quotationId), customerId, paidAmount, cashRouting: routing,
         ...(creditMinor ? {creditAmount: moneyMajor(creditMinor)} : {})})).digest('hex') : ''
 
     if (!quotationId) {
@@ -805,6 +815,14 @@ export const updateQuotationToInvoice = asyncHandler(async(req: Request, res: Re
 
     try {
     await claimAccountingShop(req.user, session);
+        if(requestKey&&!accounting){
+            const replay=await Order.findOne({shopId,requestKey}).select('+requestKey +requestHash').session(session);
+            if(replay){
+                if(replay.requestHash!==requestHash||String(replay.createdBy)!==String(userID))throw new apiError(409,'Conversion request key already used for different details');
+                await session.abortTransaction();const saved=replay.toObject();delete (saved as any).requestKey;delete (saved as any).requestHash;
+                return res.status(200).json(new apiResponse(200,{createOrder:saved},'Conversion already recorded'));
+            }
+        }
         if (accounting) {
             const replay = await InvoiceAdjustment.findOne({shopId, kind: 'SALE', requestKey}).session(session)
             if (replay) {
@@ -823,22 +841,14 @@ export const updateQuotationToInvoice = asyncHandler(async(req: Request, res: Re
 
         for (const item of quotation.items) {
 
-            const order = await Product.findOneAndUpdate(
-            {_id: item.productId,
-            stockQuantity: {$gte: item.quantity},
-            shopId: quotation.shopId},
-            {
-                $inc: {stockQuantity: -item.quantity},
+            const order = await Product.findOne({_id:item.productId,shopId:quotation.shopId}).session(session);
+            if(!order)throw new apiError(409,'Quotation product is unavailable');
+            const baseMicros=item.baseQuantityMicros??quantityMicros(item.quantity,false,'quotation quantity'),currentMicros=stockMicros(order.stockQuantity);
+            if(currentMicros<baseMicros)throw new apiError(409,'Quotation stock is no longer sufficient');
+            const claimedProduct=await Product.findOneAndUpdate({_id:order._id,shopId:quotation.shopId,stockQuantity:order.stockQuantity,averageCostMinor:order.averageCostMinor??null},
+                {$set:{stockQuantity:microsNumber(currentMicros-baseMicros)}},{new:true,session});
 
-
-            },
-            {
-                new: true,
-                session
-            }
-        )
-
-        if (!order) {
+        if (!claimedProduct) {
             throw new apiError(400, 'COULD NOT UPDATE QUOTATION TO ORDER')
         }
 
@@ -852,7 +862,9 @@ export const updateQuotationToInvoice = asyncHandler(async(req: Request, res: Re
             ...(item.sellingPrice!==undefined?{sellingPrice:item.sellingPrice}:{}), ...(item.itemDiscount!==undefined?{itemDiscount:item.itemDiscount}:{}),
             name: order.name,
             brand: order.brand,
-            unit: order.unit
+            unit:item.unit??order.unit,baseUnit:item.baseUnit??order.unit,fractionalQuantity:item.fractionalQuantity??false,
+            baseQuantityMicros:baseMicros,conversionNumerator:item.conversionNumerator??1,conversionDenominator:item.conversionDenominator??1,
+            unitCostMinor: order.averageCostMinor ?? null
         })
         
     }
@@ -895,7 +907,8 @@ export const updateQuotationToInvoice = asyncHandler(async(req: Request, res: Re
             createdByName: req.user.username,
             saleType: quotation.saleType,
             shopId: quotation.shopId,
-            invoiceNo
+            invoiceNo,
+            ...(requestKey?{requestKey,requestHash}:{})
             
             
             
@@ -911,7 +924,8 @@ export const updateQuotationToInvoice = asyncHandler(async(req: Request, res: Re
             await StockLog.create([{
                 
                 productId: item.productId,
-                quantityDelta: -item.quantity,
+                quantityDelta: -microsNumber(item.baseQuantityMicros??quantityMicros(item.quantity,false)),
+                ...(item.unit?{unit:item.unit}:{}),...(item.baseUnit?{baseUnit:item.baseUnit}:{}),...(item.conversionNumerator?{conversionNumerator:item.conversionNumerator}:{}),...(item.conversionDenominator?{conversionDenominator:item.conversionDenominator}:{}),
                 reason: 'Order Sold',
                 referenceId: createOrder._id,
                 createdBy: userID,
@@ -960,13 +974,14 @@ export const updateQuotationToInvoice = asyncHandler(async(req: Request, res: Re
 
         if (accounting) await recordIntegratedSale(req.user, createOrder, {requestKey, requestHash, routing: routing!, sourceQuotationId: String(quotationId), eventId: paymentRecordId}, session)
         await session.commitTransaction()
+        const responseOrder=typeof createOrder.toObject==='function'?createOrder.toObject():{...createOrder};delete (responseOrder as any).requestKey;delete (responseOrder as any).requestHash;
 
         return res.status(201)
         .json(
             new apiResponse(
                 201,
                 {
-                    createOrder
+                    createOrder:responseOrder
                 },
                 'Order Created Successfully'
             )
@@ -981,6 +996,7 @@ export const updateQuotationToInvoice = asyncHandler(async(req: Request, res: Re
      if (session.inTransaction()) await session.abortTransaction().catch(() => {})
      throwAccountingTransactionError(error)
  } else await session.abortTransaction()
+    if ((accounting||requestKey) && ((error as any)?.code===11000||(error as any)?.code===112||(error as any)?.hasErrorLabel?.('TransientTransactionError'))) throw new apiError(409,'Concurrent conversion; retry the same request key')
     if (error instanceof apiError) {
         throw error
 

@@ -32,7 +32,9 @@ test('new sale keyboard: no F-key, Ctrl+Enter or Esc shortcuts; search Enter and
   assert.match(pos,/if\(suggestions\|\|screen\)add\(/);
   assert.doesNotMatch(pos,/e\.key==='\+'\|\|e\.key==='='\|\|e\.key==='-'/,'no + / − quantity keys');assert.doesNotMatch(pos,/\/\^\[0-9\]\$\/\.test\(e\.key\)/,'no typed-digit quantity');
   assert.match(pos,/e\.key==='Delete'/);
-  assert.match(pos,/next>line\.stockQuantity/,'the + button never goes past stock');
+  assert.match(pos,/base>Math\.round\(line\.stockQuantity\*1_000_000\)/,'the + button never goes past stock after unit conversion');
+  assert.match(pos,/line\.unit!==line\.baseUnit\?0\.5:1/,'bulk-unit quantities can be reduced by half a package');
+  assert.match(pos,/Selling unit for '\+line\.name/,'POS exposes configured selling units');
 });
 
 test('subscription warning becomes a header pill on New sale only',()=>{

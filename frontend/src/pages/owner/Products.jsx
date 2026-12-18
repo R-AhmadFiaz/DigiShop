@@ -67,7 +67,7 @@ export default function Products() {
                   <th>Category</th>
                   <th>Unit</th>
                   <th className="text-end">Stock</th>
-                  <th className="text-end">Cost</th>
+                  <th className="text-end">Avg cost</th>
                   <th className="text-end">Retail</th>
                   <th className="text-end">Wholesale</th>
                   <th />
@@ -85,7 +85,7 @@ export default function Products() {
                     <td>{p.category?.name || "-"}</td>
                     <td>{p.unit}</td>
                     <td className="text-end">{p.stockQuantity}</td>
-                    <td className="text-end">{money(p.costPrice)}</td>
+                    <td className="text-end">{Number.isSafeInteger(p.averageCostMinor)?money(p.averageCostMinor/100):"Unavailable"}</td>
                     <td className="text-end">{money(p.retailPrice)}</td>
                     <td className="text-end">{money(p.wholesalePrice)}</td>
                     <td>
@@ -132,7 +132,7 @@ function CategoryManager({ categories, onSaved }) {
     e.preventDefault();
     const form = e.currentTarget;
     setBusy(true);
-    setError("");
+      setError("");
     setSuccess("");
     try {
       await api("/categories/create-category", {
@@ -187,10 +187,28 @@ function CategoryManager({ categories, onSaved }) {
 function ProductForm({ product, categories, onClose, onSaved }) {
   const edit = Boolean(product._id),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [suggestionMessage, setSuggestionMessage] = useState(""),
+    [suggesting, setSuggesting] = useState(false);
+  async function applySuggestions(event) {
+    const form=event.currentTarget.form;
+    setSuggesting(true);setError("");
+    try {
+      const result=await api(`/products/${product._id}/price-suggestions`);
+      form.elements.namedItem("retailPrice").value=(result.suggestedRetailPriceMinor/100).toFixed(2);
+      form.elements.namedItem("wholesalePrice").value=(result.suggestedWholesalePriceMinor/100).toFixed(2);
+      setSuggestionMessage("Suggestions applied. Review and save to approve them.");
+    } catch(e) { setError(e.message); }
+    finally { setSuggesting(false); }
+  }
   async function submit(e) {
     e.preventDefault();
-    const body = Object.fromEntries(new FormData(e.currentTarget));
+    const form=e.currentTarget,body = Object.fromEntries(new FormData(form));
+    try {
+      body.fractionalQuantity=form.elements.namedItem('fractionalQuantity').checked;
+      const parseUnits=value=>value.split(/[\n,]+/).map(text=>text.trim()).filter(Boolean).map(text=>{const match=/^([a-zA-Z][a-zA-Z _-]{0,22})\s*=\s*(\d+)\s*\/\s*(\d+)$/.exec(text);if(!match)throw new Error('Use unit=numerator/denominator, for example box=12/1 or foot=1/3.');return {unit:match[1].trim().toLowerCase(),baseNumerator:Number(match[2]),baseDenominator:Number(match[3])};});
+      body.purchaseUnits=parseUnits(body.purchaseUnitsText||'');body.sellingUnits=parseUnits(body.sellingUnitsText||'');delete body.purchaseUnitsText;delete body.sellingUnitsText;
+    } catch(error) { setError(error.message);return; }
     for (const key of [
       "costPrice",
       "retailPrice",
@@ -227,7 +245,7 @@ function ProductForm({ product, categories, onClose, onSaved }) {
       onClose={onClose}
       busy={busy}
     >
-      <Notice error={error} />
+      <Notice error={error} success={suggestionMessage} />
       <form onSubmit={submit}>
         <fieldset disabled={busy}>
           <>
@@ -305,10 +323,17 @@ function ProductForm({ product, categories, onClose, onSaved }) {
                   maxLength={300}
                 />
               </Field>
+              <Field label="Purchase units (optional, one per line: unit=base numerator/denominator)">
+                <textarea className="form-control" name="purchaseUnitsText" rows="2" placeholder="box=12/1" defaultValue={(product.purchaseUnits??[]).map(u=>`${u.unit}=${u.baseNumerator}/${u.baseDenominator}`).join('\n')}/>
+              </Field>
+              <Field label="Selling units (optional, one per line: unit=base numerator/denominator)">
+                <textarea className="form-control" name="sellingUnitsText" rows="2" placeholder="foot=1/3" defaultValue={(product.sellingUnits??[]).map(u=>`${u.unit}=${u.baseNumerator}/${u.baseDenominator}`).join('\n')}/>
+              </Field>
+              <div className="form-check mb-2"><input className="form-check-input" type="checkbox" name="fractionalQuantity" id="fractionalQuantity" defaultChecked={!!product.fractionalQuantity}/><label className="form-check-label" htmlFor="fractionalQuantity">Allow fractional base quantities (measured goods)</label></div>
           </>
           <div className="row g-2">
             {[
-              ["costPrice", "Cost price"],
+              ["costPrice", "Opening / reference cost"],
               ["retailPrice", "Retail price"],
               ["wholesalePrice", "Wholesale price"],
               ["minStockThreshold", "Low stock threshold"],
@@ -330,9 +355,11 @@ function ProductForm({ product, categories, onClose, onSaved }) {
             ))}
           </div>
           {edit && (
-            <p className="small text-body-secondary">
-              Use Stock to adjust inventory with a reason.
-            </p>
+            <div className="d-flex align-items-center flex-wrap gap-2 mt-2">
+              <p className="small text-body-secondary mb-0">Use Stock to adjust inventory with a reason.</p>
+              <small className="text-body-secondary">Latest supplier cost: {Number.isSafeInteger(product.latestPurchaseCostMinor)?money(product.latestPurchaseCostMinor/100):"No recorded receipt"}</small>
+              {Number.isSafeInteger(product.latestPurchaseCostMinor)&&<button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy||suggesting} onClick={applySuggestions}>{suggesting?"Calculating…":"Suggest prices from latest purchase cost"}</button>}
+            </div>
           )}
           <button
             className="btn btn-primary mt-2"

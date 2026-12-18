@@ -1,5 +1,8 @@
+function ratio(line){const base=line.baseUnit??line.unitBase??line.unit;return line.unit===base||!line.unit?{baseNumerator:1,baseDenominator:1}:(line.sellingUnits??[]).find(r=>r.unit===line.unit)??{baseNumerator:1,baseDenominator:1};}
+function micro(value){const text=String(value);if(/[eE]/.test(text))return null;const [i,d='']=text.split('.');if(d.length>6)return null;return BigInt(i||'0')*1000000n+BigInt((d+'000000').slice(0,6));}
+export function baseQuantityMicros(line){const q=micro(line.quantity);if(q===null)return null;const r=ratio(line),n=BigInt(r.baseNumerator),d=BigInt(r.baseDenominator);return Number((q*n+d/2n)/d);}
 export function lineRate(line,saleType){
- const price=Number(line.unitPrice??(saleType==='WHOLESALE'?line.wholesalePrice:line.retailPrice));
+ const conversion=ratio(line),basePrice=Number(saleType==='WHOLESALE'?line.wholesalePrice:line.retailPrice),price=Number(line.unitPrice??Math.round(basePrice*100*conversion.baseNumerator/conversion.baseDenominator)/100);
  const discount=Number(line.itemDiscount??0);
  return {price,discount,net:Math.round((price-discount)*100)/100};
 }
@@ -9,7 +12,7 @@ export function salePayment(paid, total) {
   return { value, amount: value === "" ? NaN : Number(value) };
 }
 export function saleTotals(cart, saleType, discountType, discountValue) {
-  const subtotal=cart.reduce((sum,line)=>sum+Math.round(lineRate(line,saleType).net*100)*Number(line.quantity),0)/100;
+  const subtotal=cart.reduce((sum,line)=>{const q=micro(line.quantity);return q===null?NaN:sum+Number((BigInt(Math.round(lineRate(line,saleType).net*100))*q+500000n)/1000000n);},0)/100;
   const value = Number(discountValue === "" ? 0 : discountValue);
   const discount =
     discountType === "PERCENTAGE"
@@ -30,16 +33,17 @@ export function validateSale(
   creditAmount = 0,
 ) {
   if (!cart.length) return "Add at least one product.";
+  if(cart.some(line=>{const base=baseQuantityMicros(line);return base===null||!line.fractionalQuantity&&base%1000000!==0;}))return 'Enter a valid quantity in the configured unit; indivisible products require whole base-unit quantities.';
   if (
     cart.some(
       (line) =>
-        !Number.isInteger(Number(line.quantity)) || Number(line.quantity) < 1,
+        !Number.isFinite(Number(line.quantity)) || Number(line.quantity) <= 0,
     )
   )
     return "Quantities must be whole numbers greater than zero.";
   if (
     !quotation &&
-    cart.some((line) => Number(line.quantity) > line.stockQuantity)
+    cart.some((line) => {const q=baseQuantityMicros(line);return q===null||q>Math.round(Number(line.stockQuantity)*1_000_000);})
   )
     return "A quantity is greater than the available stock.";
   if (

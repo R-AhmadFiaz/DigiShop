@@ -21,6 +21,7 @@ const chrome = spawn(
   [
     "--headless=new",
     "--disable-gpu",
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
     "--no-first-run",
     "--no-default-browser-check",
     "--remote-debugging-port="+debugPort,
@@ -146,7 +147,11 @@ async function mock(event) {
     endpoint,
     query: url.search,
     body: request.postData,
+    hasSessionCookie: Boolean(request.headers?.Cookie),
   });
+  if(endpoint==='/images/12345678-1234-1234-1234-123456789abc.png'){
+    await send('Fetch.fulfillRequest',{requestId:event.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'image/png'},{name:'Access-Control-Allow-Origin',value:'http://localhost:5173'},{name:'Access-Control-Allow-Credentials',value:'true'}],body:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lKwAAAAASUVORK5CYII='});return;
+  }
   let status = 200,
     data = {},
     message = "";
@@ -196,6 +201,7 @@ async function mock(event) {
                 : role.toLowerCase(),
           email: "counter@example.test",
           role,
+          ...(role==='OWNER'?{avatar:'/api/v2/images/12345678-1234-1234-1234-123456789abc.png'}:{}),
         },
       };
     else {
@@ -220,6 +226,7 @@ async function mock(event) {
         username: role === "CASHIER" ? "ali" : body.username,
         role,
         email: "counter@example.test",
+        ...(role==='OWNER'?{avatar:'/api/v2/images/12345678-1234-1234-1234-123456789abc.png'}:{}),
       },
     };
   } else if (endpoint === "/users/register") {
@@ -528,6 +535,7 @@ async function mock(event) {
       { name: "Access-Control-Allow-Credentials", value: "true" },
       { name: "Access-Control-Allow-Headers", value: "Content-Type" },
       { name: "Access-Control-Allow-Methods", value: "GET,POST,PATCH,DELETE,OPTIONS" },
+      ...(endpoint==='/users/login'?[{name:'Set-Cookie',value:'accessToken=synthetic-avatar-session; Path=/; SameSite=Lax'}]:[]),
     ],
     body:
       status === 204
@@ -704,7 +712,14 @@ try {
     mobile: false,
   });
   await send("Page.navigate", { url: "http://localhost:5173" });
-  await login("CASHIER");
+  await login(process.argv.includes('--avatar-only')?'OWNER':'CASHIER');
+  if(process.argv.includes('--avatar-only')){
+    await wait('!!document.querySelector(".profile-avatar")');
+    assert.equal(await evaluate('new Promise(resolve=>{const image=document.querySelector(".profile-avatar");if(image.complete)resolve(image.naturalWidth===1);else image.onload=()=>resolve(image.naturalWidth===1);})'),true,'authenticated local avatar becomes an actual rendered image');
+    assert.ok(calls.some(c=>c.endpoint.startsWith('/images/')&&c.hasSessionCookie),'avatar image request carries the authenticated session cookie');
+    console.log('Authenticated avatar rendered from the local image endpoint with session credentials.');
+    throw Object.assign(new Error('avatar-only-complete'),{code:'AVATAR_ONLY_DONE'});
+  }
   assert.equal(await evaluate('document.querySelector(".accounts-nav")'),null);
   assert.equal(await evaluate('[...document.querySelectorAll(".sidebar a")].some(a=>a.textContent==="Purchases")'),false);
   await send('Page.navigate',{url:'http://localhost:5173/owner/accounts/companies'});
@@ -1083,6 +1098,9 @@ try {
   await wait('document.body.innerText.includes("ali | counter@example.test")');
   await click("Sign out");
   await login("OWNER");
+  await wait('!!document.querySelector(".profile-avatar")');
+  assert.equal(await evaluate('new Promise(resolve=>{const image=document.querySelector(".profile-avatar");if(image.complete)resolve(image.naturalWidth===1);else image.onload=()=>resolve(image.naturalWidth===1);})'),true,'authenticated local avatar becomes an actual rendered image');
+  assert.ok(calls.some(c=>c.endpoint.startsWith('/images/')&&c.hasSessionCookie),'avatar image request carries the authenticated session cookie');
   await wait('!!document.querySelector(".owner-welcome")');
   assert.equal(
     await evaluate('document.querySelector(".owner-welcome p").textContent'),
@@ -2267,6 +2285,8 @@ try {
   console.log(
     "Browser smoke passed: purchase creation/confirmation, deferred and posted deliveries, supplier payment validation and identical retry after lost response, duplicate-click protection, original receipt return and eligibility, payable updates, posted transaction details; Accounts navigation and role guards, entity creation/search/customer links without duplicate customers, brand links, customer debt/credit reads, disabled setup and unavailable balances/history, confirmed balance display, transaction search/UTC dates/pagination and API denial; invoice returns/exchanges, refunds, payments, previews, idempotency, POS credit, all existing roles/POS/quotations/inventory/customers/staff/AI/auth/subscription/printing/responsive regressions. Authenticated writes use isolated contract responses; anonymous initialization also checked against the local backend.",
   );
+} catch(error) {
+  if(error?.code!=='AVATAR_ONLY_DONE')throw error;
 } finally {
   if (socket?.readyState === 1) {
     try {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { literalSearch, salePayment, saleTotals, validateSale } from "../src/api/sale.js";
+import { baseQuantityMicros, literalSearch, salePayment, saleTotals, validateSale } from "../src/api/sale.js";
 const cart = [
   {
     _id: "internal",
@@ -83,7 +83,7 @@ test("credit requires a customer; payment and quantity mistakes are blocked", ()
       100,
       null,
     ),
-    /whole numbers/,
+    /whole base-unit quantities/,
   );
   assert.match(
     validateSale(
@@ -100,6 +100,15 @@ test("credit requires a customer; payment and quantity mistakes are blocked", ()
     validateSale(cart, "RETAIL", "PERCENTAGE", 101, 100, null),
     /discount/,
   );
+});
+test('unit quantities are validated after exact conversion to indivisible base units',()=>{
+  const bulb={...cart[0],unit:'box',baseUnit:'piece',purchaseUnits:[{unit:'box',baseNumerator:12,baseDenominator:1}],sellingUnits:[{unit:'box',baseNumerator:12,baseDenominator:1}],fractionalQuantity:false,quantity:0.5,stockQuantity:12,retailPrice:150};
+  assert.equal(baseQuantityMicros(bulb),6_000_000);
+  assert.equal(validateSale([bulb],'RETAIL','NONE',0,900,null),'');
+  assert.match(validateSale([{...bulb,quantity:0.1}],'RETAIL','NONE',0,180,null),/whole base-unit/);
+  const feet={...bulb,unit:'foot',baseUnit:'gaz',sellingUnits:[{unit:'foot',baseNumerator:1,baseDenominator:3}],quantity:3,stockQuantity:1,fractionalQuantity:false,retailPrice:90};
+  assert.equal(baseQuantityMicros(feet),1_000_000);
+  assert.equal(validateSale([feet],'RETAIL','NONE',0,90,null),'');
 });
 test("quotation does not require payment/customer/available stock and wholesale still needs a price", () => {
   assert.equal(

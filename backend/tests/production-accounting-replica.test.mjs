@@ -19,6 +19,8 @@ const {app}=await import('../dist/app.js');
 const {Shop}=await import('../dist/models/shop.model.js');
 const {User}=await import('../dist/models/user.model.js');
 const {Product}=await import('../dist/models/product.model.js');
+const {Category}=await import('../dist/models/category.model.js');
+const {StockLog}=await import('../dist/models/stockLog.model.js');
 const {Customer}=await import('../dist/models/customer.model.js');
 const {Order}=await import('../dist/models/order.model.js');
 const {InvoiceAdjustment}=await import('../dist/models/invoiceAdjustment.model.js');
@@ -48,6 +50,16 @@ await test('production activation: actual HTTP and disposable loopback replica s
     const customer=await Customer.create({shopId:a.shop._id,name:'Customer',phoneNo:'03333333333'});
     server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
     async function http(method,url,body,user=a.owner){const r=await fetch(`http://127.0.0.1:${server.address().port}/api/v2${url}`,{method,headers:{Authorization:'Bearer '+jwt.sign({_id:user._id},process.env.ACCESS_TOKEN_SECRET),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});return {status:r.status,body:await r.json()};}
+    await t.test('opening inventory and its stock movement record commit or roll back together',async()=>{
+      const category=await Category.create({name:'Opening stock test',slug:'opening-stock-test',shopId:a.shop._id});
+      const input={name:'Opening inventory test',brand:'Local',category:String(category._id),unit:'pcs',costPrice:2,retailPrice:5,stockQuantity:7,minStockThreshold:1};
+      const created=await http('POST','/products/create-product',input);assert.equal(created.status,201);
+      const saved=created.body.data.product;const movement=await StockLog.findOne({productId:saved._id,reason:'OPENING_STOCK'});assert.equal(movement.quantityDelta,7);assert.equal(String(movement.createdBy),String(a.owner._id));
+      const originalCreate=StockLog.create;StockLog.create=async()=>{throw Error('Synthetic opening-stock audit failure')};
+      try{assert.equal((await http('POST','/products/create-product',{...input,name:'Rolled back opening product'})).status,500);}finally{StockLog.create=originalCreate;}
+      assert.equal(await Product.countDocuments({shopId:a.shop._id,name:'Rolled back opening product'}),0);
+      await StockLog.deleteMany({productId:saved._id});await Product.deleteOne({_id:saved._id});await Category.deleteOne({_id:category._id});
+    });
     const ok=r=>{assert.ok(r.status>=200&&r.status<300,JSON.stringify(r));return r.body.data;};
     const root='/accounts/activation';let revision=0,preview,setup,cash,bank,confirmBody;
     let serial=0,legacyInvoice;
@@ -462,7 +474,7 @@ await test('production activation: actual HTTP and disposable loopback replica s
       }
       const badStock=(await Product.findById(priced._id)).stockQuantity;
       for(const [index,item]of [{unitPrice:-1},{unitPrice:1.001},{unitPrice:100,itemDiscount:101},{unitPrice:100,itemDiscount:-1},{unitPrice:null},{unitPrice:100,itemDiscount:'5'},{quantity:1000}].entries()){
-        const bad=await http('POST','/orders/create-order',{items:[{productId:String(priced._id),quantity:1,...item}],saleType:'RETAIL',paidAmount:0,receiptAccountId:String(till._id),requestKey:'invalid-rate-'+index},cashier);assert.ok([400,404].includes(bad.status),JSON.stringify(bad));assert.equal((await Product.findById(priced._id)).stockQuantity,badStock);
+        const bad=await http('POST','/orders/create-order',{items:[{productId:String(priced._id),quantity:1,...item}],saleType:'RETAIL',paidAmount:0,receiptAccountId:String(till._id),requestKey:'invalid-rate-'+index},cashier);assert.ok(index===6?bad.status===409:[400,404].includes(bad.status),JSON.stringify(bad));assert.equal((await Product.findById(priced._id)).stockQuantity,badStock);
       }
       assert.equal((await Product.findById(priced._id)).retailPrice,4000);assert.equal((await Product.findById(priced._id)).costPrice,2500);
       const quoted=ok(await http('POST','/orders/quotation',{items:[{productId:String(priced._id),quantity:2,unitPrice:3800,itemDiscount:300}],saleType:'RETAIL',discountType:'FIXED',discountValue:100},cashier)).quotation;

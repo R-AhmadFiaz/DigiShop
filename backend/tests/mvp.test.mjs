@@ -26,7 +26,7 @@ let db, commits, aborts;
 const clone=x=>structuredClone(x);
 function reset({due=0, legacy=false, balance=due}={}) {
     commits=0; aborts=0;
-    db={products:[{_id:productId,shopId,name:'Cable',brand:'Wire',slug:'cable-wire',category:id(30),unit:'m',costPrice:30,retailPrice:50,wholesalePrice:40,stockQuantity:10,minStockThreshold:10}],
+    db={products:[{_id:productId,shopId,name:'Cable',brand:'Wire',slug:'cable-wire',category:id(30),unit:'m',costPrice:30,averageCostMinor:3000,latestPurchaseCostMinor:3200,retailPrice:50,wholesalePrice:40,stockQuantity:10,minStockThreshold:10}],
         customers:[{_id:customerId,shopId,name:'Ahmad',phoneNo:'03001234567',address:'Shop road',remainingMoney:balance},{_id:id(7),shopId:otherShop,name:'Ahmad',phoneNo:'03001234567',remainingMoney:99}],
         orders:[{_id:orderId,shopId,type:'INVOICE',status:'PENDING',invoiceNo:'INV-1',saleType:'RETAIL',items:[{productId,quantity:2,unitPrice:50}],totalPrice:100,paidAmount:100-due,amountDue:due,...(!legacy?{customerId}:{})}],
         logs:[],ledgers:due?[{_id:id(8),shopId,customerId,referenceId:orderId,description:'PURCHASE',amount:due,invoiceNo:'INV-1'}]:[]};
@@ -47,7 +47,7 @@ function query(value) {
     let result=clone(value);
     if (result && !Array.isArray(result) && result.type === "QUOTATION") result.save=async()=>{db.orders.find(order=>order._id===result._id).status=result.status;};
     const q={sort(){return q},skip(n){result=result.slice(n);return q},limit(n){result=result.slice(0,n);return q},populate(){return q},session(){return q},
-        select(fields){if(fields==='-costPrice')result=result.map(({costPrice,...rest})=>rest);return q},
+        select(fields){if(typeof fields==='string'){const redact=row=>{if(!row||typeof row!=='object')return row;const copy={...row};for(const field of fields.split(/\s+/).filter(value=>value.startsWith('-')))delete copy[field.slice(1)];return copy};result=Array.isArray(result)?result.map(redact):redact(result);}return q},
         lean(){return q},then(resolve,reject){return Promise.resolve(result).then(resolve,reject)}};
     return q;
 }
@@ -76,7 +76,8 @@ Product.findOne = filter => {
         return product;
     };
     product.populate = async () => product;
-    return Promise.resolve(product);
+    const pending={session(){return pending},select(){return pending},where(){return pending},equals(){return pending},then(resolve,reject){return Promise.resolve(product).then(resolve,reject)}};
+    return pending;
 };
 Category.findOne = filter => query([
     {_id: id(30), shopId}, {_id: id(31), shopId: otherShop},
@@ -110,15 +111,16 @@ try {
 await test('OWNER corrects product details and clears optional description without changing prices or stock', async () => {
     reset(); const before = clone(db.products[0]);
     const result = await request('PATCH', '/products/'+productId, {
-        name: ' LED & Bulb ', brand: ' Philips ', category: id(30), unit: ' BOX ', description: '12W warm white',
+        name: ' LED & Bulb ', brand: ' Philips ', category: id(30), unit: ' M ', description: '12W warm white',
     });
-    assert.equal(result.status, 200);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
     assert.equal(db.products[0].name, 'LED & Bulb'); assert.equal(db.products[0].brand, 'Philips');
     assert.equal(db.products[0].slug, 'led-and-bulb-philips');
-    assert.equal(db.products[0].unit, 'box'); assert.equal(db.products[0].category, id(30));
+    assert.equal(db.products[0].unit, 'm'); assert.equal(db.products[0].category, id(30));
     assert.equal(db.products[0].description, '12W warm white');
     for(const field of ['costPrice','retailPrice','wholesalePrice','stockQuantity','minStockThreshold']) assert.equal(db.products[0][field],before[field]);
     assert.equal((await request('PATCH','/products/'+productId,{description:''})).status,200);
+    assert.equal((await request('PATCH','/products/'+productId,{unit:'box'})).status,409);
     assert.equal(db.products[0].description,'');
     assert.equal((await request('PATCH','/products/'+productId,{name:'LED & Bulb',brand:'Philips'})).status,200);
 });
@@ -131,6 +133,11 @@ await test('invalid details and foreign/missing category cannot mutate a product
     reset(); db.products[0].shopId=otherShop; const before=clone(db);
     assert.equal((await request('PATCH','/products/'+productId,{name:'Foreign edit'})).status,404);
     assert.deepEqual(db,before);
+});
+await test('product detail editing cannot bypass stock movement audit',async()=>{
+    reset();const before=clone(db);
+    const result=await request('PATCH','/products/'+productId,{stockQuantity:99});
+    assert.equal(result.status,400);assert.match(result.body.message,/stock adjustment workflow/);assert.deepEqual(db,before);
 });
 await test('name/brand slug uniqueness excludes the current product and stays shop scoped', async () => {
     reset(); db.products.push({_id:id(32),shopId,name:'Bulb',brand:'Philips',slug:'bulb-philips'});
@@ -151,9 +158,9 @@ await test('OWNER/CASHIER/ADMIN permissions are enforced through mounted routes'
     for(const [method,path]of [['GET','/products/search-product'],['GET','/products/low-stock'],['GET','/categories/'],['POST','/customers/create-customer'],['GET','/customers/'],['POST','/orders/create-order'],['POST','/orders/quotation'],['PATCH','/orders/'+orderId],['PATCH','/orders/'+orderId+'/status'],['POST','/ai/query']])assert.equal((await request(method,path,{},'ADMIN')).status,403,path);
     for(const denied of ['OWNER','CASHIER'])for(const [method,path]of [['GET','/admin/shops'],['PATCH','/admin/shops/'+shopId+'/activate'],['PATCH','/admin/shops/'+shopId+'/extend']])assert.equal((await request(method,path,{},denied)).status,403);
 });
-await test('cashier product and low-stock results never expose cost price',async()=>{
+await test('cashier product and low-stock results never expose cost data',async()=>{
     reset();for(const path of ['/products/search-product','/products/low-stock']) {
-        const result=await request('GET',path,undefined,'CASHIER');assert.equal(result.status,200);assert.ok(!JSON.stringify(result.body).includes('costPrice'));
+        const result=await request('GET',path,undefined,'CASHIER');assert.equal(result.status,200);for(const field of ['costPrice','averageCostMinor','latestPurchaseCostMinor'])assert.ok(!JSON.stringify(result.body).includes(field));
         assert.ok(JSON.stringify((await request('GET',path)).body).includes('costPrice'));
     }
 });
@@ -161,7 +168,7 @@ await test('manual adjustments commit stock and real non-sale audit records; ins
     reset();let result=await request('PATCH','/products/'+productId+'/adjust-stock',{quantityDelta:5,reason:'Delivery received'});
     assert.equal(result.status,200);assert.equal(db.products[0].stockQuantity,15);assert.equal(commits,1);assert.equal(db.logs.length,1);assert.equal(db.logs[0].saleType,undefined);assert.equal(db.logs[0].invoiceNo,undefined);
     result=await request('PATCH','/products/'+productId+'/adjust-stock',{quantityDelta:-3,reason:'Damaged'});assert.equal(result.status,200);assert.equal(db.products[0].stockQuantity,12);assert.equal(commits,2);
-    result=await request('PATCH','/products/'+productId+'/adjust-stock',{quantityDelta:-20,reason:'Invalid'});assert.equal(result.status,400);assert.equal(db.products[0].stockQuantity,12);assert.equal(db.logs.length,2);assert.equal(aborts,1);
+    result=await request('PATCH','/products/'+productId+'/adjust-stock',{quantityDelta:-20,reason:'Invalid'});assert.equal(result.status,400);assert.equal(db.products[0].stockQuantity,12);assert.equal(db.logs.length,2);assert.equal(aborts,0);
     db.products[0].shopId=otherShop;assert.equal((await request('PATCH','/products/'+productId+'/adjust-stock',{quantityDelta:1,reason:'Wrong shop'})).status,404);
 });
 await test('fully paid cancellation restores stock with no debt mutation; repeated cancellation is blocked',async()=>{
@@ -187,9 +194,9 @@ await test('direct sales validate payment, preserve zero discount and commit cre
     }
     reset();assert.equal((await request('POST','/orders/create-order',{items:[{productId,quantity:2}],saleType:'RETAIL',paidAmount:101})).status,400);assert.equal(db.products[0].stockQuantity,10);assert.equal(aborts,1);
     for(const discountType of ['NONE','FIXED','PERCENTAGE']) {
-        reset();const result=await request('POST','/orders/create-order',{items:[{productId,quantity:2}],saleType:'RETAIL',discountType,discountValue:0,paidAmount:40,customerId},'CASHIER');assert.equal(result.status,201);assert.equal(result.body.data.discountType,discountType);assert.equal(result.body.data.amountDue,60);assert.equal(db.customers[0].remainingMoney,60);assert.equal(db.logs.length,1);assert.equal(db.ledgers.length,1);assert.equal(commits,1);
+        reset();const result=await request('POST','/orders/create-order',{items:[{productId,quantity:2}],saleType:'RETAIL',discountType,discountValue:0,paidAmount:40,customerId},'CASHIER');assert.equal(result.status,201,JSON.stringify(result.body));assert.equal(result.body.data.discountType,discountType);assert.equal(result.body.data.amountDue,60);assert.equal(db.customers[0].remainingMoney,60);assert.equal(db.logs.length,1);assert.equal(db.ledgers.length,1);assert.equal(commits,1);
     }
-    reset();assert.equal((await request('POST','/orders/create-order',{items:[{productId,quantity:2}],saleType:'RETAIL',paidAmount:100})).status,201);
+    reset();const paidSale=await request('POST','/orders/create-order',{items:[{productId,quantity:2}],saleType:'RETAIL',paidAmount:100});assert.equal(paidSale.status,201,JSON.stringify(paidSale.body));
 });
 await test('customer name/phone searches and invoice list/detail are shop scoped',async()=>{
     reset();for(const search of ['Ahmad','0300']) {const result=await request('GET','/customers/?search='+search,undefined,'CASHIER');assert.equal(result.status,200);assert.equal(result.body.data.customers.length,1);assert.equal(result.body.data.customers[0]._id,customerId);}

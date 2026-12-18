@@ -32,6 +32,18 @@ export function amount(value, label) {
   return number;
 }
 
+function quantityMicros(value) {
+  const text=String(value);if(/[eE]/.test(text))return null;
+  const [whole,fraction='']=text.split('.');if(fraction.length>6||!/^\d+$/.test(whole||'0')||fraction&&!/^\d+$/.test(fraction))return null;
+  return BigInt(whole||'0')*1_000_000n+BigInt((fraction+'000000').slice(0,6));
+}
+function baseQuantityMicros(value, conversion={baseNumerator:1,baseDenominator:1}) {
+  const entered=quantityMicros(value),n=Number(conversion.baseNumerator??1),d=Number(conversion.baseDenominator??1);
+  if(entered===null||!Number.isSafeInteger(n)||!Number.isSafeInteger(d)||n<1||d<1)return null;
+  const result=(entered*BigInt(n)+BigInt(Math.floor(d/2)))/BigInt(d);
+  return result<=BigInt(Number.MAX_SAFE_INTEGER)?Number(result):null;
+}
+
 // Translate the cashier's proposed quantities into the existing audited
 // adjustment contract. Existing sold units keep their line identity and price;
 // increases become separate additions, priced authoritatively by the server.
@@ -41,10 +53,10 @@ export function invoiceEditChanges({ order, quantities, additions = [], disposit
   for (const [index, line] of (order.items || []).entries()) {
     const lineId = line.lineId || `legacy-${index}`;
     const raw = quantities[lineId] ?? line.quantity;
-    if (String(raw).trim() === '') throw new Error(`Enter a whole quantity of zero or more for ${line.name || "this product"}.`);
-    const next = Number(raw);
-    if (!Number.isSafeInteger(next) || next < 0) throw new Error(`Enter a whole quantity of zero or more for ${line.name || "this product"}.`);
-    const difference = next - line.quantity;
+    if (String(raw).trim() === '') throw new Error(`Enter a quantity of zero or more for ${line.name || "this product"}.`);
+    const entered = Number(raw),next=Math.round(entered*1_000_000)/1_000_000,converted=baseQuantityMicros(next,{baseNumerator:line.conversionNumerator??1,baseDenominator:line.conversionDenominator??1});
+    if (!Number.isFinite(entered)||entered<0||Math.abs(entered-next)>0.0000001||converted===null||(!line.fractionalQuantity&&converted%1_000_000!==0)) throw new Error(`Enter a valid ${line.fractionalQuantity?'measured':'whole base-unit'} quantity for ${line.name || "this product"}.`);
+    const difference = Math.round((next - line.quantity)*1_000_000)/1_000_000;
     if (difference < 0) {
       const disposition = dispositions[lineId];
       if (!['RESTOCK', 'DAMAGED'].includes(disposition)) throw new Error(`Choose the condition for returned ${line.name || "product"}.`);
@@ -55,16 +67,18 @@ export function invoiceEditChanges({ order, quantities, additions = [], disposit
       if (!product) throw new Error(`Current product pricing is unavailable for ${line.name || "this product"}. Refresh products before increasing its quantity.`);
       const price = order.saleType === 'WHOLESALE' ? product.wholesalePrice : product.retailPrice;
       if (price === null || price === undefined || !Number.isFinite(Number(price)) || Number(price) < 0 || order.saleType === 'WHOLESALE' && Number(price) === 0) throw new Error(`A current ${order.saleType === 'WHOLESALE' ? 'wholesale' : 'retail'} price is unavailable for ${line.name || "this product"}.`);
-      added.push({ _id: productId, quantity: difference });
+      added.push({ _id: productId, quantity: difference,...(line.unit?{unit:line.unit}:{}),sourceLineId:lineId });
     }
   }
   for (const line of additions) {
-    const quantity = Number(line.quantity);
-    if (!Number.isSafeInteger(quantity) || quantity < 1) throw new Error("Check the added quantities.");
+    const quantity = Math.round(Number(line.quantity)*1_000_000)/1_000_000;
+    const conversion=line.sourceLineId?(()=>{const source=order.items.find((item,index)=>(item.lineId||`legacy-${index}`)===line.sourceLineId);return {baseNumerator:source?.conversionNumerator??1,baseDenominator:source?.conversionDenominator??1};})():(line.sellingUnits||[]).find(row=>row.unit===line.unit)||{baseNumerator:1,baseDenominator:1};
+    const converted=baseQuantityMicros(quantity,conversion);
+    if (!Number.isFinite(quantity)||quantity<=0||converted===null||(!line.fractionalQuantity&&converted%1_000_000!==0)) throw new Error("Check the added quantities.");
     const price=order.saleType === 'WHOLESALE' ? line.wholesalePrice : line.retailPrice;
     if (price === null || price === undefined || !Number.isFinite(Number(price)) || Number(price) < 0 || order.saleType === 'WHOLESALE' && Number(price) === 0)
       throw new Error(`A current ${order.saleType === 'WHOLESALE' ? 'wholesale' : 'retail'} price is unavailable for ${line.name || "this product"}.`);
-    added.push({ _id: String(line._id), quantity });
+    added.push({ _id: String(line._id), quantity,...(line.unit?{unit:line.unit}:{}) });
   }
   return { returns, additions: added };
 }
@@ -78,15 +92,19 @@ export function adjustmentBody({ order, mode, key, reason, returns, additions, d
     returns: mode === "adjustments" ? order.items.flatMap((line, index) => {
       const entry = returns[line.lineId || `legacy-${index}`];
       if (!entry || entry.quantity === "" || Number(entry.quantity) === 0) return [];
-      const quantity = Number(entry.quantity);
-      if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > line.quantity)
+      const quantity = Math.round(Number(entry.quantity)*1_000_000)/1_000_000;
+      const converted=baseQuantityMicros(quantity,{baseNumerator:line.conversionNumerator??1,baseDenominator:line.conversionDenominator??1});
+      if (!Number.isFinite(quantity)||quantity<=0||converted===null||(!line.fractionalQuantity&&converted%1_000_000!==0)||quantity>line.quantity)
         throw new Error("Check the returned quantities.");
       return [{ lineId: line.lineId, quantity, disposition: entry.disposition }];
     }) : [],
     additions: mode === "adjustments" ? additions.map((line) => {
-      const quantity = Number(line.quantity);
-      if (!Number.isSafeInteger(quantity) || quantity < 1) throw new Error("Check the added quantities.");
-      return { productId: line._id, quantity };
+      const quantity = Math.round(Number(line.quantity)*1_000_000)/1_000_000;
+      const source=line.sourceLineId?order.items.find((item,index)=>(item.lineId||`legacy-${index}`)===line.sourceLineId):null;
+      const conversion=source?{baseNumerator:source.conversionNumerator??1,baseDenominator:source.conversionDenominator??1}:(line.sellingUnits||[]).find(row=>row.unit===line.unit)||{baseNumerator:1,baseDenominator:1};
+      const converted=baseQuantityMicros(quantity,conversion);
+      if (!Number.isFinite(quantity)||quantity<=0||converted===null||(!line.fractionalQuantity&&converted%1_000_000!==0)) throw new Error("Check the added quantities.");
+      return { productId: line._id, quantity,...(line.unit?{unit:line.unit}:{}),...(line.sourceLineId?{sourceLineId:line.sourceLineId}:{}) };
     }) : [],
   };
   if (mode === "adjustments") {

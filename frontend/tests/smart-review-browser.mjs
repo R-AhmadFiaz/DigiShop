@@ -115,6 +115,10 @@ try{
   assert.equal(await evaluate('[...document.querySelectorAll(".invoice-smart-review[open] button")].some(b=>b.textContent.trim()==="Confirm & receive 8,000.00")'),true);
   await evaluate('document.querySelector("#invoice-receipt-account").focus()');await key('Tab');await key('Tab');assert.ok(await evaluate('document.activeElement===[...document.querySelectorAll(".invoice-smart-review[open] button")].find(b=>b.textContent.trim()==="Confirm & receive 8,000.00")'),'Tab reaches final receive confirmation');assert.equal(calls.some(c=>c.method==='POST'&&c.endpoint==='/orders/'+invoiceId+'/adjustments'),false,'no financial mutation occurs before final activation');await key(' ');for(let i=0;i<100&&!calls.some(c=>c.method==='POST'&&c.endpoint==='/orders/'+invoiceId+'/adjustments');i++)await sleep(80);
   assert.equal(calls.filter(c=>c.method==='POST'&&c.endpoint==='/orders/'+invoiceId+'/adjustments').length,1,'only the deliberate keyboard confirmation submits');
+  const selectedAccountPreview=calls.filter(c=>c.method==='POST'&&c.endpoint.endsWith('/adjustments/preview')).at(-1).body;
+  const submittedPayment=calls.find(c=>c.method==='POST'&&c.endpoint==='/orders/'+invoiceId+'/adjustments');
+  assert.equal(selectedAccountPreview.receiptAccountId,'507f1f77bcf86cd799439022','preview binds the operator-selected receipt account');
+  assert.equal(submittedPayment.body.receiptAccountId,selectedAccountPreview.receiptAccountId,'final payment preserves the account reviewed in preview');
   console.log('browser case: loading accounts');await openReview('walkin','loading');
   assert.ok(await evaluate('!!document.querySelector("#invoice-receipt-account:disabled")'));
   assert.ok(await evaluate('document.querySelector("#invoice-receipt-account").options[0].textContent.includes("Loading")'));

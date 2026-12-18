@@ -18,7 +18,8 @@ try{
     customers:{status:'PROVISIONAL',debtMinor:6000,storeCreditMinor:2000,entries:[{id:'customer',name:'Amir',debtMinor:6000,storeCreditMinor:2000,reconciled:false}]},
     suppliers:{status:'INCOMPLETE',totalMinor:null,creditMinor:null,entries:[{id:'supplier',name:'Eagle',status:'UNAVAILABLE',balanceMinor:null,creditMinor:null,message:'Opening not confirmed.'}]},
     capital:{status:'POSTED',contributionsMinor:40000,withdrawalsMinor:10000,balanceMinor:30000,entries:[{name:'Owner',contributionsMinor:40000,withdrawalsMinor:10000,balanceMinor:30000}]},
-    inventory:{status:'PROVISIONAL',referenceValueMinor:150000,message:'Current-cost estimate only.',entries:[{name:'Long copper coil product',quantity:5,unit:'coil',referenceValueMinor:150000}]},
+    inventory:{status:'PROVISIONAL',referenceValueMinor:150000,message:'Valuation uses current perpetual weighted-average cost.',entries:[{name:'Long copper coil product',quantity:5,unit:'coil',referenceValueMinor:150000}]},
+    assets:{status:'UNAVAILABLE',message:'Current asset evidence is incomplete.'},
     profit:{status:'UNAVAILABLE',message:'Cost at sale unavailable.',evidence:{invoicesInRange:3,receiptCostRecordsInRange:2,quantityOnlyStockRecordsInRange:4}},opening:{cutoffAt:'2026-10-01T00:00:00Z'}};
   await test('combined cash total requires every authoritative minor-unit amount; zero and overflow are explicit',()=>{
     assert.equal(cashBankTotal(d.cashBank),35801);
@@ -29,7 +30,7 @@ try{
   });
   await test('overview separates selected flows from current balances and keeps coverage warnings visible',()=>{
     const html=render(ReportOverview,{d,range:{from:'2026-10-01T00:00:00Z',to:'2026-10-19T00:00:00Z'}});
-    for(const text of ['Net Sales','Operating Expenses','Current balances','PKR 358.01','Customers Owe Us','We Owe Suppliers','Partner Capital','Estimated Stock Value','Provisional','Only sales after','Older cancellations','Profit &amp; Loss unavailable'])assert.ok(html.includes(text),text);
+    for(const text of ['Net Sales','Operating Expenses','Current balances','PKR 358.01','Customers Owe Us','We Owe Suppliers','Partner Capital','Inventory Value','Provisional','Only sales after','Older cancellations','Profit &amp; Loss unavailable'])assert.ok(html.includes(text),text);
     assert.ok(!html.includes('Main Cash'),'Individual account details belong in the Cash & Bank report');
     assert.ok(html.indexOf('Selected dates')<html.indexOf('Current balances'));
   });
@@ -79,7 +80,7 @@ try{
   });
   await test('one Report Notes section retains cutoffs, exclusions, statement limits and profit evidence',()=>{
     const html=render(ReportNotes,{d});
-    for(const text of ['Report Notes','Old demo sales excluded.','Before confirmed coverage.','Opening not confirmed.','Current-cost estimate only.','Cost at sale unavailable.','not used as historical cost','/owner/existing-setup','UTC day boundaries','Quantity-only stock records: 4'])assert.ok(html.includes(text),text);
+    for(const text of ['Report Notes','Old demo sales excluded.','Before confirmed coverage.','Opening not confirmed.','Valuation uses current perpetual weighted-average cost.','Cost at sale unavailable.','not used as historical sale costs','/owner/existing-setup','UTC day boundaries','Quantity-only stock records: 4'])assert.ok(html.includes(text),text);
   });
   await test('one-screen reports: quick ranges, two overview cards and notes as a closable side panel',async()=>{
     const {quickRange}=await server.ssrLoadModule('/src/pages/owner/FinancialReports.jsx');
@@ -90,8 +91,8 @@ try{
     assert.deepEqual(quickRange('last','2028-03-31'),['2028-02-01','2028-02-29']);
     const overview=render(ReportOverview,{d,range:{from:'2026-10-01T00:00:00Z',to:'2026-10-19T00:00:00Z'},onNotes:()=>{}});
     assert.equal((overview.match(/class="panel report-card"/g)||[]).length,2);
-    assert.equal((overview.match(/class="report-metric report-balance"/g)||[]).length,5);
-    assert.match(overview,/Estimated Stock Value<span class="badge report-badge">Provisional<\/span>/);
+    assert.equal((overview.match(/class="report-metric report-balance"/g)||[]).length,6);
+    assert.match(overview,/Inventory Value<\/dt><dd>PKR 1,500.00<\/dd>/);
     assert.match(overview,/class="report-amber-note">Only sales after/);
     assert.match(overview,/<button type="button" class="btn btn-link" aria-controls="report-notes">View limitations<\/button>/);
     const notes=render(ReportNotes,{d,onClose:()=>{}});

@@ -11,7 +11,7 @@ test('POS accounting checkout sends a body key and explicit account, retaining t
   assert.match(requestKey(),/^[\w-]{8,100}$/);
   assert.match(source,/useLoad\("\/orders\/payment-accounts"\)/);
   assert.match(source,/retry \? pending\.body/);
-  assert.match(source,/const journaled = !quotation && \(retry \|\| paymentAccounts\.data\?\.accountingEnabled \|\| body\.creditAmount > 0\)/);
+  assert.match(source,/const journaled = !quotation/);
   assert.match(source,/savePending\(storageKey, \{ body \}\)/);
   assert.match(source,/paymentAccounts\.data\?\.accountingEnabled && paidAmount > 0 \? \{ receiptAccountId \}/);
   assert.match(source,/if \(lock\.current \|\| customerBusy\) return/);

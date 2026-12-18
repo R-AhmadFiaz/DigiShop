@@ -1,4 +1,5 @@
 import {apiError} from './apiError.js';
+import {quantityMicros,minorForQuantity} from './quantityUnits.js';
 
 // Existing PKR amounts must be representable in paisa. Allow binary floating-point
 // noise, but never silently round an ambiguous legacy price/total to a new value.
@@ -27,8 +28,8 @@ export function moneyMajor(minor: number): number {
 export function invoiceTotals(items: {quantity: number, unitPrice: number}[], type: string, value: number) {
     let subtotalMinor = 0;
     for (const item of items) {
-        if (!Number.isSafeInteger(item.quantity) || item.quantity < 1) throw new apiError(400, 'Whole positive quantities required');
-        subtotalMinor = safeMinor(subtotalMinor + safeMinor(moneyMinor(item.unitPrice) * item.quantity));
+        const micros=quantityMicros(item.quantity,true);
+        subtotalMinor = safeMinor(subtotalMinor + minorForQuantity(moneyMinor(item.unitPrice),micros));
     }
     let discountMinor = 0;
     if (type === 'PERCENTAGE') {

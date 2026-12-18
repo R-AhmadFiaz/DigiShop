@@ -1,0 +1,24 @@
+// Real React/Express/replica-set acceptance for unit setup, receipt, pricing suggestions and POS quantity entry.
+export const unitAcceptanceChecks=String.raw`
+  await login(owner.username);
+  const wireName='Browser Unit Wire';
+  await navigation('/owner/products');await wait('!!document.querySelector("tbody tr")');await click('Add product');await wait('!!document.querySelector("dialog:not(.navigation-drawer)[open]")');
+  await label('Product name',wireName);await label('Brand','Acceptance Wire');await fill('[name="category"]',category._id);await label('Unit','gaz');
+  await fill('textarea[name="purchaseUnitsText"]','coil=100/1');await fill('textarea[name="sellingUnitsText"]','foot=1/3');
+  await evaluate('document.querySelector("[name=fractionalQuantity]").click()');
+  await label('Opening / reference cost','50');await label('Retail price','80');await label('Wholesale price','70');await label('Low stock threshold','1');await label('Opening stock','0');
+  await click('Save product');await wait('document.body.innerText.includes('+JSON.stringify(wireName)+')');
+  let uiWire=await Product.findOne({shopId:shop._id,name:wireName}).lean();assert.ok(uiWire);assert.equal(uiWire.unit,'gaz');assert.equal(uiWire.fractionalQuantity,true);assert.deepEqual(uiWire.purchaseUnits.map(u=>[u.unit,u.baseNumerator,u.baseDenominator]),[['coil',100,1]]);assert.deepEqual(uiWire.sellingUnits.map(u=>[u.unit,u.baseNumerator,u.baseDenominator]),[['foot',1,3]]);
+  await navigation('/owner/purchases?create=1');await label('Find supplier','Integration Supplier');await sleep(250);await click('Integration Supplier');await label('Find purchase products',wireName);await sleep(250);await click('Add '+wireName);
+  await fill('[aria-label="Purchase unit for '+wireName+'"]','coil');await fill('[aria-label="Quantity for '+wireName+'"]','1');await fill('[aria-label="Unit cost for '+wireName+'"]','5000');
+  await click('Review purchase order');await record();let uiPo=await PurchaseOrder.findOne({shopId:shop._id,'items.productId':uiWire._id}).sort({_id:-1}).lean();assert.ok(uiPo);assert.equal(uiPo.items[0].unit,'coil');assert.equal(uiPo.items[0].conversionNumerator,100);assert.equal(uiPo.items[0].unitCostMinor,500000);
+  await navigation('/owner/purchases/'+uiPo._id);await click('Confirm order');await record();await wait('document.body.innerText.includes("Receive delivery")');
+  await fill('[aria-label="Delivered '+wireName+'"]','1');await click('Review delivered quantities');await record();uiWire=await Product.findById(uiWire._id).lean();assert.equal(uiWire.stockQuantity,100);assert.equal(uiWire.averageCostMinor,5000);assert.equal(uiWire.latestPurchaseCostMinor,5000);
+  await navigation('/owner/products');await wait('!!document.querySelector("tbody tr")');await evaluate('(()=>{const r=[...document.querySelectorAll("tbody tr")].find(r=>r.innerText.includes('+JSON.stringify(wireName)+'));if(!r)throw Error("Configured wire row missing");r.querySelector("button").click();})()');await wait('!!document.querySelector("dialog:not(.navigation-drawer)[open]")');
+  const suggestions=ok(await get('/products/'+uiWire._id+'/price-suggestions'));await click('Suggest prices from latest purchase cost');await wait('document.body.innerText.includes("Suggestions applied")');
+  assert.equal(await evaluate('Number(document.querySelector("dialog:not(.navigation-drawer) [name=retailPrice]").value)'),suggestions.suggestedRetailPriceMinor/100);assert.equal(await evaluate('Number(document.querySelector("dialog:not(.navigation-drawer) [name=wholesalePrice]").value)'),suggestions.suggestedWholesalePriceMinor/100);assert.equal((await Product.findById(uiWire._id)).retailPrice,80,'suggestions do not change prices before explicit save');await click('Close');
+  await navigation('/owner/sales');await fill('#sale-product-search',wireName);await wait('!![...document.querySelectorAll("[role=option]")].find(e=>e.innerText.includes('+JSON.stringify(wireName)+'))');await evaluate('([...document.querySelectorAll("[role=option]")].find(e=>e.innerText.includes('+JSON.stringify(wireName)+')).click())');
+  await wait('!!document.querySelector("#pos-row-'+uiWire._id+'")');assert.ok(await evaluate('!!document.querySelector("#pos-row-'+uiWire._id+'").querySelector("select option[value=foot]")'));
+  await fill('[aria-label="Quantity for '+wireName+'"]','3.5');const row=await evaluate('(()=>{const r=document.querySelector("#pos-row-'+uiWire._id+'");return {quantity:r.querySelector("[data-item-field=quantity]").value,total:r.cells[4].innerText,invalid:r.querySelector("[data-item-field=quantity]").validity.stepMismatch};})()');
+  assert.equal(Number(row.quantity),3.5);assert.equal(Number(row.total.replace(/[^\d.-]/g,'')),280);assert.equal(row.invalid,false);pass('browser: product-specific coil/gaz/foot setup, bulk-unit receiving and WAC, operator-reviewed optional price suggestions and fractional POS revenue');
+`;

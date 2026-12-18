@@ -14,7 +14,7 @@ test('quantity edits map reductions to original line returns and increases to cu
   const change=invoiceEditChanges({order,quantities:{'line-a':'2','line-b':'5'},dispositions:{'line-a':'DAMAGED'},products});
   const body=adjustmentBody({order,mode:'adjustments',key:'stable-key',reason:'Exchange',returns:change.returns,additions:change.additions,discountType:order.discountType,discountValue:String(order.discountValue),funds:{cashReceivedAmount:'0',creditRedeemedAmount:'0',cashRefundAmount:'0',creditIssueAmount:'0'}});
   assert.deepEqual(body.returns,[{lineId:'line-a',quantity:1,disposition:'DAMAGED'}]);
-  assert.deepEqual(body.additions,[{productId:'product-b',quantity:3}]);
+  assert.deepEqual(body.additions,[{productId:'product-b',quantity:3,sourceLineId:'line-b'}]);
   assert.equal(body.discountType,'PERCENTAGE');assert.equal(body.discountValue,5);
   assert.equal(Object.hasOwn(body.additions[0],'retailPrice'),false);
   assert.equal(body.expectedRevision,7);
@@ -33,7 +33,14 @@ test('every reduced line requires an explicit independent restock or damaged con
     'line-a':{quantity:'2',disposition:'RESTOCK'},
     'line-b':{quantity:'2',disposition:'DAMAGED'},
   });
-  assert.throws(()=>invoiceEditChanges({order,quantities:{'line-a':''},products}),/whole quantity/);
+  assert.throws(()=>invoiceEditChanges({order,quantities:{'line-a':''},products}),/zero or more/);
+  const measuredOrder={...order,items:[{...order.items[0],fractionalQuantity:true,unit:'gaz'}]};
+  const measured=invoiceEditChanges({order:measuredOrder,quantities:{'line-a':'2.5'},dispositions:{'line-a':'RESTOCK'},products});
+  assert.deepEqual(measured.returns['line-a'],{quantity:'0.5',disposition:'RESTOCK'});
+  const packs={...order,items:[{...order.items[0],quantity:2,unit:'box',baseUnit:'piece',fractionalQuantity:false,conversionNumerator:12,conversionDenominator:1}]};
+  const packReturn=invoiceEditChanges({order:packs,quantities:{'line-a':'1.5'},dispositions:{'line-a':'RESTOCK'},products});
+  assert.equal(packReturn.returns['line-a'].quantity,'0.5');
+  assert.throws(()=>invoiceEditChanges({order:packs,quantities:{'line-a':'1.9'},dispositions:{'line-a':'RESTOCK'},products}),/whole base-unit/);
 });
 
 test('increasing a historical line is blocked if its shop product/current price cannot be resolved',()=>{

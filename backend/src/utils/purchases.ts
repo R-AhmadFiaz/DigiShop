@@ -12,6 +12,7 @@ import {invoiceAccountingEnabled} from './invoiceAccountingIntegration.js';
 import {historyFilters} from './businessHistory.js';
 import {safeMinor} from './invoiceAccounting.js';
 import {apiError} from './apiError.js';
+import {QUANTITY_SCALE,conversionFor,quantityMicros,toBaseMicros,microsNumber,stockMicros,minorForQuantity,costPerBaseMinor} from './quantityUnits.js';
 
 type Actor={_id:any,shopId:any,role:string};
 type Session=mongoose.ClientSession;
@@ -45,12 +46,13 @@ async function nextReference(actor:Actor,receiving:boolean,session:Session){
     return allocateReference(actor.shopId,receiving?'GR':'PO',receiving?GoodsReceipt:PurchaseOrder,session,'reference',[receiving?'GR-AUTO':'PO-AUTO']);
 }
 function hash(input:any){return createHash('sha256').update(JSON.stringify(input)).digest('hex');}
-function lines(value:any,costs:boolean):{productId:string,quantity:number,unitCostMinor?:number}[] {
+function lines(value:any,costs:boolean):{productId:string,quantity:number,unit?:string,unitCostMinor?:number}[] {
     if(!Array.isArray(value)||!value.length||value.length>100)throw new apiError(400,'Provide 1 to 100 purchase items');
     const result=value.map(row=>{
-        if(!row||!Number.isSafeInteger(row.quantity)||row.quantity<1)throw new apiError(400,'Whole positive quantities required');
+        if(!row||typeof row.quantity!=='number'||!Number.isFinite(row.quantity)||row.quantity<=0||Math.abs(row.quantity*QUANTITY_SCALE-Math.round(row.quantity*QUANTITY_SCALE))>0.000001)throw new apiError(400,'Enter a positive quantity with at most six decimal places');
         if(costs)safeMinor(row.unitCostMinor);
-        return {productId:id(row.productId),quantity:row.quantity,...(costs?{unitCostMinor:row.unitCostMinor}:{})};
+        if(row.unit!==undefined&&(typeof row.unit!=='string'||!row.unit.trim()))throw new apiError(400,'Select a valid transaction unit');
+        return {productId:id(row.productId),quantity:row.quantity,...(row.unit?{unit:row.unit}:{}),...(costs?{unitCostMinor:row.unitCostMinor}:{})};
     }).sort((a,b)=>a.productId.localeCompare(b.productId));
     if(new Set(result.map(r=>r.productId)).size!==result.length)throw new apiError(400,'Each product may appear once per purchase or receipt');
     return result;
@@ -83,7 +85,9 @@ export async function createPurchase(actor:Actor,body:any,session:Session){
     const entity=await supplier(actor,input.supplierId,session);
     const products=await Product.find({shopId:actor.shopId,_id:{$in:input.items.map(r=>r.productId)}}).session(session);
     if(products.length!==input.items.length)throw new apiError(404,'Product not found in shop');
-    const items=input.items.map(row=>{const p=products.find(p=>String(p._id)===row.productId)!;return {...row,unitCostMinor:row.unitCostMinor!,productId:p._id,name:p.name,brand:p.brand,unit:p.unit,totalMinor:amount(BigInt(row.quantity)*BigInt(row.unitCostMinor!)),receivedQuantity:0};});
+    const items=input.items.map(row=>{const p=products.find(p=>String(p._id)===row.productId)!,conversion=conversionFor(p,row.unit??p.unit,'purchase'),qtyMicros=quantityMicros(row.quantity,true,'purchase quantity'),baseQuantityMicros=toBaseMicros(qtyMicros,conversion);
+        if(!p.fractionalQuantity&&baseQuantityMicros%QUANTITY_SCALE!==0)throw new apiError(400,'This product requires whole base-unit quantities');
+        return {...row,unit:conversion.unit,baseUnit:p.unit,conversionNumerator:conversion.baseNumerator,conversionDenominator:conversion.baseDenominator,baseQuantityMicros,fractionalQuantity:!!p.fractionalQuantity,unitCostMinor:row.unitCostMinor!,productId:p._id,name:p.name,brand:p.brand,totalMinor:minorForQuantity(row.unitCostMinor!,qtyMicros),receivedQuantity:0};});
     const totalMinor=amount(items.reduce((sum,row)=>sum+BigInt(row.totalMinor),0n));
     const [purchaseOrder]=await PurchaseOrder.create([{shopId:actor.shopId,requestKey,requestHash,reference:input.reference??await nextReference(actor,false,session),...details(body),supplierId:entity._id,supplierName:entity.name,items,totalMinor,...await actorSnapshot(actor,session)}],{session});
     return {purchaseOrder,replayed:false,accounting};
@@ -121,8 +125,11 @@ export async function receivePurchase(actor:Actor,orderId:string,body:any,sessio
     const items=input.items.map(row=>{
         const line=po.items.find(p=>String(p.productId)===row.productId);
         if(!line)throw new apiError(400,'Received product is not on this purchase');
-        if(row.quantity>line.quantity-line.receivedQuantity)throw new apiError(409,'Received quantity exceeds the remaining order quantity');
-        return {productId:line.productId,name:line.name,brand:line.brand,unit:line.unit,quantity:row.quantity,unitCostMinor:line.unitCostMinor,totalMinor:amount(BigInt(row.quantity)*BigInt(line.unitCostMinor))};
+        const receivedMicros=quantityMicros(row.quantity,true,'received quantity'),alreadyReceivedMicros=line.receivedQuantity===0?0:quantityMicros(line.receivedQuantity,true),remainingMicros=quantityMicros(line.quantity,true)-alreadyReceivedMicros;
+        if(receivedMicros>remainingMicros)throw new apiError(409,'Received quantity exceeds the remaining order quantity');
+        const conversion={baseNumerator:line.conversionNumerator??1,baseDenominator:line.conversionDenominator??1},baseQuantityMicros=toBaseMicros(receivedMicros,conversion);
+        if(!line.fractionalQuantity&&baseQuantityMicros%QUANTITY_SCALE!==0)throw new apiError(400,'This product requires whole base-unit quantities');
+        return {productId:line.productId,name:line.name,brand:line.brand,unit:line.unit,baseUnit:line.baseUnit,quantity:row.quantity,fractionalQuantity:!!line.fractionalQuantity,conversionNumerator:conversion.baseNumerator,conversionDenominator:conversion.baseDenominator,baseQuantityMicros,unitCostMinor:line.unitCostMinor,totalMinor:minorForQuantity(line.unitCostMinor,receivedMicros)};
     });
     const totalMinor=amount(items.reduce((sum,row)=>sum+BigInt(row.totalMinor),0n)),receiptId=new mongoose.Types.ObjectId(),now=new Date(),actorFields=await actorSnapshot(actor,session);
     if(payable?.cutover&&now<=payable.cutover.cutoffAt)throw new apiError(409,'New receiving must be strictly after supplier cutoff');
@@ -130,15 +137,26 @@ export async function receivePurchase(actor:Actor,orderId:string,body:any,sessio
     for(const line of items){
         const product=await Product.findOne({_id:line.productId,shopId:actor.shopId}).session(session);
         if(!product)throw new apiError(404,'Product not found in shop');
-        if(!Number.isSafeInteger(product.stockQuantity)||product.stockQuantity<0||!Number.isSafeInteger(product.stockQuantity+line.quantity))throw new apiError(409,'Product stock requires reconciliation before receiving');
-        const changed=await Product.updateOne({_id:product._id,shopId:actor.shopId,stockQuantity:product.stockQuantity},{$inc:{stockQuantity:line.quantity}},{session,runValidators:true});
-        if(changed.modifiedCount!==1)throw new apiError(409,'Stock changed; retry the identical request');
-        await StockLog.create([{shopId:actor.shopId,productId:product._id,quantityDelta:line.quantity,reason:'PURCHASE_RECEIVED',purchaseReceiptId:receiptId,purchaseReference:po.reference,receivingReference,createdBy:actorFields.createdBy,createdAt:now,updatedAt:now}],{session});
+        const currentStockMicros=stockMicros(product.stockQuantity),currentQty=product.stockQuantity;
+        const currentAverage=Number.isSafeInteger(product.averageCostMinor)?product.averageCostMinor!:null;
+        const nextStockMicros=currentStockMicros+line.baseQuantityMicros,nextQuantity=microsNumber(nextStockMicros);
+        let nextAverage:number|null=null;
+        const baseCost=costPerBaseMinor(line.totalMinor,line.baseQuantityMicros);
+        if(currentStockMicros===0) nextAverage=baseCost;
+        else if(currentAverage!==null){
+            const numerator=BigInt(currentStockMicros)*BigInt(currentAverage)+BigInt(line.baseQuantityMicros)*BigInt(baseCost);
+            nextAverage=Number((numerator+BigInt(nextStockMicros/2))/BigInt(nextStockMicros));
+            if(!Number.isSafeInteger(nextAverage))throw new apiError(409,'Average inventory cost exceeds the safe money range');
+        }
+        const changed=await Product.findOneAndUpdate({_id:product._id,shopId:actor.shopId,stockQuantity:product.stockQuantity,averageCostMinor:currentAverage},
+            {$set:{stockQuantity:nextQuantity,averageCostMinor:nextAverage,latestPurchaseCostMinor:baseCost}},{session,new:true,runValidators:true});
+        if(!changed)throw new apiError(409,'Stock changed; retry the identical request');
+        await StockLog.create([{shopId:actor.shopId,productId:product._id,quantityDelta:microsNumber(line.baseQuantityMicros),...(line.unit?{unit:line.unit}:{}),...(line.baseUnit?{baseUnit:line.baseUnit}:{}),conversionNumerator:line.conversionNumerator,conversionDenominator:line.conversionDenominator,reason:'PURCHASE_RECEIVED',purchaseReceiptId:receiptId,purchaseReference:po.reference,receivingReference,createdBy:actorFields.createdBy,createdAt:now,updatedAt:now}],{session});
     }
     const [receipt]=await GoodsReceipt.create([{_id:receiptId,shopId:actor.shopId,purchaseOrderId:po._id,purchaseReference:po.reference,reference:receivingReference,...details(body),requestKey,requestHash,
         supplierId:po.supplierId,supplierName:po.supplierName,items,totalMinor,obligationType:'RECEIVED_GOODS',accountingStatus:enabled?(totalMinor===0?'NO_PAYABLE':'POSTED'):'DEFERRED',...(payable?.cutover?{supplierCutoverId:new mongoose.Types.ObjectId(String(payable.cutover._id))}:{}),revisionBefore:po.revision,revisionAfter:po.revision+1,occurredAt:now,recordedAt:new Date(),...actorFields}],{session});
-    const updatedItems=po.items.map(line=>({...line.toObject(),receivedQuantity:line.receivedQuantity+(items.find(r=>String(r.productId)===String(line.productId))?.quantity??0)}));
-    const status=updatedItems.every(line=>line.receivedQuantity===line.quantity)?'RECEIVED':'PARTIALLY_RECEIVED';
+    const updatedItems=po.items.map(line=>{const added=items.find(r=>String(r.productId)===String(line.productId))?.quantity??0,already=line.receivedQuantity===0?0:quantityMicros(line.receivedQuantity,true);return {...line.toObject(),receivedQuantity:microsNumber(already+ (added?quantityMicros(added,true):0))};});
+    const status=updatedItems.every(line=>quantityMicros(line.receivedQuantity,true)>=quantityMicros(line.quantity,true))?'RECEIVED':'PARTIALLY_RECEIVED';
     const purchaseOrder=await PurchaseOrder.findOneAndUpdate({_id:po._id,shopId:actor.shopId,revision:input.expectedRevision,status:po.status},
         {$set:{items:updatedItems,status,receivedValueMinor:amount(BigInt(po.receivedValueMinor)+BigInt(totalMinor))},$inc:{revision:1}},{session,new:true,runValidators:true});
     if(!purchaseOrder)throw new apiError(409,'Purchase changed; retry the identical request');

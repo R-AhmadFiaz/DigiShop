@@ -18,7 +18,7 @@ function Status({value}){
   return ['INCOMPLETE','PROVISIONAL'].includes(value?.status)?<small className="text-warning-emphasis">{value.status==='INCOMPLETE'?'Incomplete — needs review':'Provisional'}</small>:null;
 }
 function Metric({label,value,amount,children}){
-  return <div className="report-metric"><dt>{label}</dt><dd>{value?.status==='UNAVAILABLE'?'Unavailable':pkr(amount)}</dd><Status value={value}/>{children}</div>;
+  return <div className="report-metric"><dt>{label}</dt><dd>{value?.status==='UNAVAILABLE'||amount==null?'Unavailable':pkr(amount)}</dd><Status value={value}/>{children}</div>;
 }
 function Report({title,value,children}){
   return <section className="report-content" aria-label={title}><div className="d-flex justify-content-between gap-2 mb-2"><h3 className="h5 mb-0">{title}</h3><Status value={value}/></div>
@@ -27,7 +27,7 @@ function Report({title,value,children}){
 }
 // One compact row of the Current balances list: label left, amount right, any status note below.
 function Balance({label,value,amount,badge,children}){
-  return <div className="report-metric report-balance"><dt>{label}{badge&&<span className="badge report-badge">{badge}</span>}</dt><dd>{value?.status==='UNAVAILABLE'?'Unavailable':pkr(amount)}</dd>{!(badge&&value?.status==='PROVISIONAL')&&<Status value={value}/>}{children}</div>;
+  return <div className="report-metric report-balance"><dt>{label}{badge&&<span className="badge report-badge">{badge}</span>}</dt><dd>{value?.status==='UNAVAILABLE'||amount==null?'Unavailable':pkr(amount)}</dd>{!(badge&&value?.status==='PROVISIONAL')&&<Status value={value}/>}{children}</div>;
 }
 export function ReportOverview({d,range,onNotes}){
   const cashTotal=cashBankTotal(d.cashBank);
@@ -37,6 +37,8 @@ export function ReportOverview({d,range,onNotes}){
       <dl className="report-overview-grid report-period">
         <Metric label="Net Sales" value={d.sales} amount={d.sales.revenueMinor}/>
         <Metric label="Operating Expenses" value={d.expenses} amount={d.expenses.netMinor}/>
+        <Metric label="Gross Profit" value={d.profit} amount={d.profit.grossProfitMinor}/>
+        <Metric label="Net Profit" value={d.profit} amount={d.profit.netProfitMinor}/>
       </dl>
       {d.sales.coverageMessage&&<small className="report-amber-note">Only sales after {pakistanTime(d.sales.financialStartAt)}. See Report Notes.</small>}
       {!!d.sales.excludedUntimedCancellations&&<small className="report-amber-note">Older cancellations missing dates are excluded.</small>}
@@ -48,9 +50,10 @@ export function ReportOverview({d,range,onNotes}){
           {cashTotal===null&&d.cashBank.status!=='UNAVAILABLE'&&<small className="text-warning-emphasis">Some account balances need setup.</small>}
         </Balance>
         <Balance label="Customers Owe Us" value={d.customers} amount={d.customers.debtMinor}/>
+        <Balance label="Total Assets" value={d.assets} amount={d.assets?.totalMinor}/>
         <Balance label="We Owe Suppliers" value={d.suppliers} amount={d.suppliers.totalMinor}/>
         <Balance label="Partner Capital" value={d.capital} amount={d.capital.balanceMinor}/>
-        <Balance label="Estimated Stock Value" value={d.inventory} amount={d.inventory.referenceValueMinor} badge="Provisional"/>
+        <Balance label="Inventory Value" value={d.inventory} amount={d.inventory.referenceValueMinor}/>
       </dl>
       <p className="report-limits">{d.profit.status==='UNAVAILABLE'?'Profit & Loss unavailable.':'Profit & Loss: see Report Notes.'} <button type="button" className="btn btn-link" aria-controls="report-notes" onClick={e=>onNotes?.(e.currentTarget)}>View limitations</button></p>
     </section>
@@ -95,9 +98,9 @@ export function ReportContent({d,selected,onCustomer}){
       <p className="small text-body-secondary mt-2 mb-0">Only registered partners are listed. Figures include recorded corrections.</p>
     </Report>;
     case 'Inventory':return <Report title="Inventory" value={d.inventory}>
-      <p className="report-subtotal">Estimated Stock Value: <strong>{pkr(d.inventory.referenceValueMinor)}</strong></p>
-      <Table label="Inventory report" headings={['Product','Quantity','Unit','Estimated current-cost value']} rows={(d.inventory.entries??[]).map(p=>[p.name,p.quantity,p.unit,pkr(p.referenceValueMinor)])}/>
-      <p className="small text-warning-emphasis mt-2 mb-0">Current-cost estimate only — not historical cost or profit.</p>
+      <p className="report-subtotal">Inventory Value: <strong>{d.inventory.referenceValueMinor==null?'Unavailable':pkr(d.inventory.referenceValueMinor)}</strong></p>
+      <Table label="Inventory report" headings={['Product','Quantity','Unit','Average unit cost','Inventory value']} rows={(d.inventory.entries??[]).map(p=>[p.name,p.quantity,p.unit,p.averageCostMinor==null?'Unavailable':p.valuationSource==='LEGACY_REFERENCE'?'Legacy reference · '+pkr(p.averageCostMinor):pkr(p.averageCostMinor),p.valueMinor==null?'Unavailable':pkr(p.valueMinor)])}/>
+      <p className="small text-body-secondary mt-2 mb-0">Valuation uses current perpetual weighted-average cost. Legacy reference costs are provisional; stock without a usable cost reference is shown as unavailable.</p>
     </Report>;
     default:return null;
   }
@@ -112,8 +115,9 @@ export function ReportNotes({d,onClose}){
     {['sales','expenses','cashBank','customers','suppliers','capital','inventory'].filter(key=>d[key].message).map(key=><p key={key}>{key==='cashBank'?'Cash & Bank':key}: {d[key].message}</p>)}
     {(d.cashBank.entries??[]).filter(a=>a.message).map(a=><p key={a.id}>{a.name}: {a.message} <Link to={'/owner/accounts/transactions?account='+encodeURIComponent(a.id)}>Statement</Link></p>)}
     {(d.suppliers.entries??[]).filter(s=>s.message).map(s=><p key={s.id}>{s.name}: {s.message} <Link to={'/owner/accounts/suppliers/'+s.id}>Supplier Khata</Link></p>)}
-    <h3 className="h6">Profit &amp; Loss — {d.profit.status==='UNAVAILABLE'?'Unavailable':'See supporting records'}</h3><p>{d.profit.message}</p>
-    {d.profit.evidence&&<><p>Invoices in selected dates: {d.profit.evidence.invoicesInRange}. Purchase cost records: {d.profit.evidence.receiptCostRecordsInRange}. Quantity-only stock records: {d.profit.evidence.quantityOnlyStockRecordsInRange}.</p><p>Buying prices alone do not prove the cost of goods sold. Starting stock, stock changes and damaged returns need verified cost records before profit can be shown. Today's buying price is not used as historical cost.</p></>}
+    <h3 className="h6">Profit &amp; Loss — {d.profit.status==='UNAVAILABLE'?'Unavailable':'Recorded'}</h3><p>{d.profit.message}</p>
+    {d.profit.status==='RECORDED'&&<p>Net sales {pkr(d.profit.revenueMinor)} − cost of goods sold {pkr(d.profit.costOfGoodsSoldMinor)} = gross profit {pkr(d.profit.grossProfitMinor)}; less operating expenses {pkr(d.profit.operatingExpensesMinor)} = <strong>net profit {pkr(d.profit.netProfitMinor)}</strong>.</p>}
+    {d.profit.evidence&&<><p>Invoices in selected dates: {d.profit.evidence.invoicesInRange}. Purchase cost records: {d.profit.evidence.receiptCostRecordsInRange}. Quantity-only stock records: {d.profit.evidence.quantityOnlyStockRecordsInRange}.</p><p>Current product purchase prices are not used as historical sale costs.</p></>}
     {d.opening&&<p>Confirmed starting balances: {pakistanTime(d.opening.cutoffAt)} — historical, not current inventory value or profit. <Link to="/owner/existing-setup">View confirmed setup and opening equity</Link></p>}
   </aside>;
 }

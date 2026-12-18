@@ -143,8 +143,8 @@ function query(value) {
         };
         return Promise.resolve(safe);
       }
-      if (fields === '-costPrice')
-        value = value.map(({ costPrice, ...rest }) => rest);
+        const excluded=fields.split(/\s+/).filter(field=>field.startsWith('-')).map(field=>field.slice(1));
+        if(excluded.length)value=Array.isArray(value)?value.map(row=>{const copy={...row};for(const field of excluded)delete copy[field];return copy;}):value;
       return q;
     },
     then(resolve, reject) {
@@ -310,8 +310,8 @@ async function assertBlocked(route, userId, message = SUB) {
 }
 try {
   await test('all business routes use the centralized gate; auth/profile/account/Admin routes remain outside it', () => {
-    assert.equal(mounted.length, 47);
-    assert.equal(businessRoutes.length, 34);
+    assert.equal(mounted.length, 48);
+    assert.equal(businessRoutes.length, 35);
     for (const route of mounted)
       assert.equal(
         route.shop,

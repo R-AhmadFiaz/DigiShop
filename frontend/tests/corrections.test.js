@@ -18,6 +18,6 @@ test('historical supplier review uses the existing confirmed cutover without fab
   assert.match(source,/not a new purchase, payment or investment/);assert.doesNotMatch(source,/\/payments'|\/create-order|\/capital'/);
 });
 test('profit and ambiguous customer openings remain blocked with evidence explanations',()=>{
-  assert.match(read('pages/owner/FinancialReports.jsx'),/quantityOnlyStockRecordsInRange/);assert.match(read('pages/owner/FinancialReports.jsx'),/Today.s buying price is not used as historical cost/);
+  assert.match(read('pages/owner/FinancialReports.jsx'),/quantityOnlyStockRecordsInRange/);assert.match(read('pages/owner/FinancialReports.jsx'),/Current product purchase prices are not used as historical sale costs/);
   assert.match(read('pages/Customers.jsx'),/Unverified historical balances remain blocked/);
 });

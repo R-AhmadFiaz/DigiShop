@@ -140,7 +140,7 @@ function Convert({ draft, onClose, onSaved, storageKey }) {
     setBusy(true);
     try {
       const request=retry?pending:{quotationId:draft.order._id,body:{paidAmount:amount,requestKey:requestKey(),...(customer?{customerId:customer._id}:{}),...(paymentAccounts.data?.accountingEnabled&&amount>0?{receiptAccountId}:{})}};
-      const journaled=retry||paymentAccounts.data?.accountingEnabled;
+      const journaled=true;
       if(journaled){savePending(storageKey,request);setPending(request);}
       const result = await api("/orders/" + request.quotationId, {
         method: "PATCH",

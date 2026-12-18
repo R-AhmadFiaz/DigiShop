@@ -23,6 +23,9 @@ const {StockLog}=await import('../dist/models/stockLog.model.js');
 const {BusinessTransaction}=await import('../dist/models/businessTransaction.model.js');
 const {CustomerLedger}=await import('../dist/models/customerLedger.model.js');
 const {Customer}=await import('../dist/models/customer.model.js');
+const {Order}=await import('../dist/models/order.model.js');
+const {reportProfit}=await import('../dist/utils/financialReports.js');
+const {applyInvoiceAdjustment}=await import('../dist/controllers/invoiceAdjustment.controller.js');
 import {mongodBinary} from './mongod-binary.mjs';
 const binary=mongodBinary;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -46,6 +49,7 @@ await test('supplier purchasing: actual HTTP and disposable loopback replica set
         let n=0;
         async function product(shop=a.shop){return Product.create({shopId:shop._id,name:'Cable '+(++n),slug:'cable-'+n,brand:'Eagle',category:new mongoose.Types.ObjectId(),unit:'pcs',costPrice:4,retailPrice:9,stockQuantity:10});}
         const p=await product(),q=await product(),foreignProduct=await product(b.shop);
+        await Product.updateOne({_id:p._id},{$set:{averageCostMinor:10000}});
         server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
         async function http(method,url,body,user=a.user){const response=await fetch(`http://127.0.0.1:${server.address().port}/api/v2${url}`,{method,headers:{...(user?{Authorization:'Bearer '+jwt.sign({_id:user._id},process.env.ACCESS_TOKEN_SECRET)}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});return {status:response.status,body:await response.json()};}
         function draft(extra={}){const seq=++n;return {reference:'PO-'+seq,requestKey:'purchase-create-'+seq,supplierId:String(supplier._id),items:[{productId:String(p._id),quantity:5,unitCostMinor:1234}],...extra};}
@@ -78,6 +82,7 @@ await test('supplier purchasing: actual HTTP and disposable loopback replica set
             assert.equal((await http('POST',`/purchases/${main.po._id}/receipts`,{...body,paidAmount:100})).status,400);assert.equal(await stock(p),before);
             const result=await http('POST',`/purchases/${main.po._id}/receipts`,body);assert.equal(result.status,200,JSON.stringify(result.body));first={body,receipt:result.body.data.receipt};main.po=result.body.data.purchaseOrder;
             assert.equal(main.po.status,'PARTIALLY_RECEIVED');assert.equal(main.po.receivedValueMinor,2468);assert.equal(first.receipt.totalMinor,2468);assert.equal(first.receipt.items[0].unitCostMinor,1234);assert.equal(first.receipt.accountingStatus,'DEFERRED');assert.equal(first.receipt.obligationType,'RECEIVED_GOODS');assert.equal(first.receipt.createdByName,'owner');assert.ok(+new Date(first.receipt.occurredAt)>=start);assert.equal(result.body.data.accounting.supplierBalanceAvailable,false);assert.equal(await stock(p),before+2);assert.equal(await stock(q),10);
+            assert.equal((await Product.findById(p._id)).averageCostMinor,8539);assert.equal((await Product.findById(p._id)).latestPurchaseCostMinor,1234);
             const log=await StockLog.findOne({purchaseReceiptId:first.receipt._id});assert.equal(log.quantityDelta,2);assert.equal(log.reason,'PURCHASE_RECEIVED');assert.equal(log.referenceId,undefined);assert.equal(log.saleType,undefined);assert.equal(log.invoiceNo,'');assert.equal(log.receivingReference,body.reference);assert.equal(+log.createdAt,+new Date(first.receipt.occurredAt));
             assert.equal(await BusinessTransaction.countDocuments(),0);assert.equal(await CustomerLedger.countDocuments(),0);assert.equal(await Customer.countDocuments(),0);
         });
@@ -91,7 +96,7 @@ await test('supplier purchasing: actual HTTP and disposable loopback replica set
             assert.equal((await http('POST',`/purchases/${main.po._id}/receipts`,receiveBody(main.po,4))).status,409);
             assert.equal((await http('POST',`/purchases/${main.po._id}/receipts`,receiveBody(main.po,1,{expectedRevision:1}))).status,409);
             const body=receiveBody(main.po,3,{items:[{productId:String(p._id),quantity:3},{productId:String(q._id),quantity:2}]}),result=await http('POST',`/purchases/${main.po._id}/receipts`,body);assert.equal(result.status,200);last=result.body.data.receipt;main.po=result.body.data.purchaseOrder;
-            assert.equal(main.po.status,'RECEIVED');assert.equal(main.po.receivedValueMinor,6368);assert.equal(last.totalMinor,3900);assert.ok(last.items.some(r=>r.productId===String(p._id)&&r.unitCostMinor===1234&&r.name===first.receipt.items[0].name));assert.equal(await stock(p),15);assert.equal(await stock(q),12);assert.equal((await Product.findById(p._id)).costPrice,99);assert.equal((await Product.findById(p._id)).retailPrice,9);assert.equal((await http('POST',`/purchases/${main.po._id}/receipts`,receiveBody(main.po))).status,409);
+            assert.equal(main.po.status,'RECEIVED');assert.equal(main.po.receivedValueMinor,6368);assert.equal(last.totalMinor,3900);assert.ok(last.items.some(r=>r.productId===String(p._id)&&r.unitCostMinor===1234&&r.name===first.receipt.items[0].name));assert.equal(await stock(p),15);assert.equal(await stock(q),12);assert.equal((await Product.findById(p._id)).costPrice,99);assert.equal((await Product.findById(p._id)).averageCostMinor,7078);assert.equal((await Product.findById(p._id)).latestPurchaseCostMinor,1234);assert.equal((await Product.findById(p._id)).retailPrice,9);assert.equal((await http('POST',`/purchases/${main.po._id}/receipts`,receiveBody(main.po))).status,409);
         });
         await t.test('competing receipt revisions cannot over-receive and identical concurrent submissions commit once',async()=>{
             let po=await confirm((await create({items:[{productId:String(p._id),quantity:2,unitCostMinor:5}]})).po),before=await stock(p);
@@ -165,9 +170,97 @@ await test('supplier purchasing: actual HTTP and disposable loopback replica set
             StockLog.create=async()=>{throw Error('Injected reference rollback');};try{assert.equal((await http('POST',`/purchases/${po._id}/receipts`,receiveBody(po,1,{reference:undefined}))).status,500);}finally{StockLog.create=original;}
             assert.equal((await Shop.findById(a.shop._id)).referenceCounters?.get('GR'),before);assert.equal(await stock(p),beforeStock);
         });
+        await t.test('approved weighted-average scenario snapshots sale cost and leaves selling prices independent',async()=>{
+            const w=await Product.create({shopId:a.shop._id,name:'Weighted Cable',slug:'weighted-cable',brand:'Wire',category:new mongoose.Types.ObjectId(),unit:'pcs',costPrice:100,retailPrice:180,wholesalePrice:150,stockQuantity:0});
+            async function purchase(qty,cost,tag){
+                const body={reference:'PO-W-'+tag,requestKey:'weighted-po-'+tag,supplierId:String(supplier._id),items:[{productId:String(w._id),quantity:qty,unitCostMinor:cost}]};
+                const created=await http('POST','/purchases/',body);assert.equal(created.status,200,JSON.stringify(created.body));
+                const po=await confirm(created.body.data.purchaseOrder);
+                const receiptBody={reference:'GR-W-'+tag,requestKey:'weighted-gr-'+tag,expectedRevision:po.revision,items:[{productId:String(w._id),quantity:qty}]};
+                const received=await http('POST',`/purchases/${po._id}/receipts`,receiptBody);assert.equal(received.status,200,JSON.stringify(received.body));
+            }
+            await purchase(10,10000,'one');assert.equal((await Product.findById(w._id)).averageCostMinor,10000);
+            await purchase(10,13000,'two');let savedProduct=await Product.findById(w._id);
+            assert.equal(savedProduct.stockQuantity,20);assert.equal(savedProduct.averageCostMinor,11500);assert.equal(savedProduct.latestPurchaseCostMinor,13000);
+            const saleBody={items:[{productId:String(w._id),quantity:5}],saleType:'RETAIL',discountType:'NONE',discountValue:0,paidAmount:900,requestKey:'weighted-sale-once'};
+            const sold=await http('POST','/orders/create-order',saleBody);
+            assert.equal(sold.status,201,JSON.stringify(sold.body));const order=await Order.findById(sold.body.data._id).lean();
+            assert.equal(order.items[0].unitCostMinor,11500);assert.equal(order.totalPrice,900);assert.equal((await Product.findById(w._id)).stockQuantity,15);
+            const duplicate=await http('POST','/orders/create-order',saleBody);assert.equal(duplicate.status,200);assert.equal(duplicate.body.data._id,sold.body.data._id);assert.equal((await Product.findById(w._id)).stockQuantity,15);
+            const countBefore=await Order.countDocuments({shopId:a.shop._id});
+            const competing=[1,2].map(i=>http('POST','/orders/create-order',{...saleBody,requestKey:'weighted-compete-'+i,items:[{productId:String(w._id),quantity:10}],paidAmount:1800}));
+            const outcomes=await Promise.all(competing);assert.equal(outcomes.filter(r=>r.status===201).length,1);assert.equal(outcomes.filter(r=>[404,409].includes(r.status)).length,1);
+            assert.equal((await Product.findById(w._id)).stockQuantity,5);assert.equal(await Order.countDocuments({shopId:a.shop._id}),countBefore+1);
+            await Product.updateOne({_id:w._id},{$set:{averageCostMinor:50000,latestPurchaseCostMinor:60000,retailPrice:999,wholesalePrice:888}});
+            assert.equal((await Order.findById(order._id)).items[0].unitCostMinor,11500);
+            assert.equal((await Product.findById(w._id)).retailPrice,999);assert.equal((await Product.findById(w._id)).wholesalePrice,888);
+        });
+        await t.test('bulk purchases convert to base quantities/costs; measured sales, bulbs and feet retain exact snapshots',async()=>{
+            async function receive(product,quantity,unit,unitCostMinor,tag){
+                const poResult=await http('POST','/purchases/',{reference:'UNIT-PO-'+tag,requestKey:'unit-po-'+tag,supplierId:String(supplier._id),items:[{productId:String(product._id),quantity,unit,unitCostMinor}]});
+                assert.equal(poResult.status,200,JSON.stringify(poResult.body));const po=await confirm(poResult.body.data.purchaseOrder);
+                const result=await http('POST',`/purchases/${po._id}/receipts`,{reference:'UNIT-GR-'+tag,requestKey:'unit-gr-'+tag,expectedRevision:po.revision,items:[{productId:String(product._id),quantity}]});
+                assert.equal(result.status,200,JSON.stringify(result.body));return result.body.data.receipt;
+            }
+            const wire=await Product.create({shopId:a.shop._id,name:'Conversion wire',slug:'conversion-wire',brand:'Wire',category:new mongoose.Types.ObjectId(),unit:'gaz',fractionalQuantity:true,
+                purchaseUnits:[{unit:'coil',baseNumerator:100,baseDenominator:1}],sellingUnits:[{unit:'foot',baseNumerator:1,baseDenominator:3}],costPrice:50,retailPrice:80,wholesalePrice:70,stockQuantity:0});
+            const wirePoResult=await http('POST','/purchases/',{reference:'UNIT-PO-wire-coil',requestKey:'unit-po-wire-coil',supplierId:String(supplier._id),items:[{productId:String(wire._id),quantity:1,unit:'coil',unitCostMinor:500000}]});
+            assert.equal(wirePoResult.status,200,JSON.stringify(wirePoResult.body));const wirePo=await confirm(wirePoResult.body.data.purchaseOrder);
+            await Product.updateOne({_id:wire._id},{$set:{purchaseUnits:[{unit:'coil',baseNumerator:1,baseDenominator:1}]}});
+            const wireReceiptResult=await http('POST',`/purchases/${wirePo._id}/receipts`,{reference:'UNIT-GR-wire-coil',requestKey:'unit-gr-wire-coil',expectedRevision:wirePo.revision,items:[{productId:String(wire._id),quantity:1}]});
+            assert.equal(wireReceiptResult.status,200,JSON.stringify(wireReceiptResult.body));const coil=wireReceiptResult.body.data.receipt;
+            let saved=await Product.findById(wire._id);assert.equal(saved.stockQuantity,100);assert.equal(saved.averageCostMinor,5000);assert.equal(saved.latestPurchaseCostMinor,5000);
+            assert.equal(coil.items[0].conversionNumerator,100);assert.equal(coil.items[0].baseQuantityMicros,300_000_000);
+            const receiptLog=await StockLog.findOne({purchaseReceiptId:coil._id});assert.equal(receiptLog.unit,'coil');assert.equal(receiptLog.baseUnit,'gaz');assert.equal(receiptLog.quantityDelta,100);
+            const saleBody={items:[{productId:String(wire._id),quantity:3.5,unit:'gaz'}],saleType:'RETAIL',discountType:'NONE',discountValue:0,paidAmount:280,requestKey:'unit-wire-sale'};
+            const sold=await http('POST','/orders/create-order',saleBody);assert.equal(sold.status,201,JSON.stringify(sold.body));
+            const wireOrder=await Order.findById(sold.body.data._id).lean();assert.equal(wireOrder.totalPrice,280);assert.equal(wireOrder.items[0].baseQuantityMicros,10_500_000);assert.equal(wireOrder.items[0].unitCostMinor,5000);
+            const saleLog=await StockLog.findOne({referenceId:wireOrder._id});assert.equal(saleLog.unit,'gaz');assert.equal(saleLog.baseUnit,'gaz');assert.equal(saleLog.quantityDelta,-3.5);
+            saved=await Product.findById(wire._id);assert.equal(saved.stockQuantity,96.5);assert.equal(Math.round(saved.stockQuantity*3_000_000)*saved.averageCostMinor/3_000_000,482500);
+            const profit=reportProfit([wireOrder],[],[],28000,0);assert.equal(profit.costOfGoodsSoldMinor,17500);assert.equal(profit.grossProfitMinor,10500);
+            const replay=await http('POST','/orders/create-order',saleBody);assert.equal(replay.status,200);assert.equal((await Product.findById(wire._id)).stockQuantity,96.5);
+            await Product.updateOne({_id:wire._id},{$set:{sellingUnits:[{unit:'foot',baseNumerator:1,baseDenominator:2}]}});
+            assert.equal((await Order.findById(wireOrder._id)).items[0].conversionDenominator,1);assert.equal((await Order.findById(wireOrder._id)).items[0].baseQuantityMicros,10_500_000);
+
+            const bulbs=await Product.create({shopId:a.shop._id,name:'Conversion bulbs',slug:'conversion-bulbs',brand:'Lamp',category:new mongoose.Types.ObjectId(),unit:'piece',fractionalQuantity:false,
+                purchaseUnits:[{unit:'box',baseNumerator:12,baseDenominator:1}],sellingUnits:[{unit:'box',baseNumerator:12,baseDenominator:1}],costPrice:100,retailPrice:150,stockQuantity:0});
+            await receive(bulbs,2,'box',120000,'bulb-boxes');saved=await Product.findById(bulbs._id);assert.equal(saved.stockQuantity,24);assert.equal(saved.averageCostMinor,10000);
+            const partialPack=await Product.create({shopId:a.shop._id,name:'Partial bulb pack',slug:'partial-bulb-pack',brand:'Lamp',category:new mongoose.Types.ObjectId(),unit:'piece',fractionalQuantity:false,purchaseUnits:[{unit:'box',baseNumerator:12,baseDenominator:1}],costPrice:100,retailPrice:150,stockQuantity:0});
+            const partialPackReceipt=await receive(partialPack,0.5,'box',120000,'partial-bulb-pack');saved=await Product.findById(partialPack._id);assert.equal(saved.stockQuantity,6);assert.equal(saved.averageCostMinor,10000);assert.equal(partialPackReceipt.items[0].baseUnit,'piece');
+            const invalidPackOrder=await http('POST','/purchases/',{reference:'UNIT-PO-invalid-pack',requestKey:'unit-po-invalid-pack',supplierId:String(supplier._id),items:[{productId:String(partialPack._id),quantity:0.1,unit:'box',unitCostMinor:120000}]});assert.equal(invalidPackOrder.status,400);assert.equal((await Product.findById(partialPack._id)).stockQuantity,6);
+            const bulbSale={items:[{productId:String(bulbs._id),quantity:3}],saleType:'RETAIL',discountType:'NONE',discountValue:0,paidAmount:450,requestKey:'unit-bulb-sale'};
+            const bulbOrder=await http('POST','/orders/create-order',bulbSale);assert.equal(bulbOrder.status,201,JSON.stringify(bulbOrder.body));assert.equal((await Product.findById(bulbs._id)).stockQuantity,21);
+            const bulbSnapshot=await Order.findById(bulbOrder.body.data._id).lean();const bulbProfit=reportProfit([bulbSnapshot],[],[],45000,0);assert.equal(bulbProfit.costOfGoodsSoldMinor,30000);assert.equal(bulbProfit.grossProfitMinor,15000);
+            const beforeBulb=await Product.findById(bulbs._id);const invalid=await http('POST','/orders/create-order',{...bulbSale,requestKey:'fractional-bulb-sale',items:[{productId:String(bulbs._id),quantity:1.5}],paidAmount:225});assert.equal(invalid.status,400);assert.equal((await Product.findById(bulbs._id)).stockQuantity,beforeBulb.stockQuantity);
+            const halfBox=await http('POST','/orders/create-order',{...bulbSale,requestKey:'half-box-sale',items:[{productId:String(bulbs._id),quantity:0.5,unit:'box'}],paidAmount:900});assert.equal(halfBox.status,201,JSON.stringify(halfBox.body));assert.equal((await Product.findById(bulbs._id)).stockQuantity,15);assert.equal((await Order.findById(halfBox.body.data._id)).items[0].baseQuantityMicros,18_000_000);
+            const invalidPack=await http('POST','/orders/create-order',{...bulbSale,requestKey:'fractional-bulb-pack',items:[{productId:String(bulbs._id),quantity:0.1,unit:'box'}],paidAmount:180});assert.equal(invalidPack.status,400);assert.equal((await Product.findById(bulbs._id)).stockQuantity,15);
+            const packOrder=await Order.findById(halfBox.body.data._id);const packReturn={requestKey:'half-box-return',expectedRevision:0,reason:'Return six bulbs',returns:[{lineId:packOrder.items[0].lineId,quantity:0.25,disposition:'RESTOCK'}],additions:[],cashRefundAmount:450};
+            const returnActor={...a.actor,username:a.user.username};const returnEvent=await applyInvoiceAdjustment(returnActor,String(packOrder._id),packReturn);await applyInvoiceAdjustment(returnActor,String(packOrder._id),packReturn);
+            assert.equal((await Product.findById(bulbs._id)).stockQuantity,18);assert.equal((await Order.findById(packOrder._id)).items[0].quantity,0.25);assert.equal(returnEvent.movements[0].baseQuantityMicros,9_000_000);assert.equal(returnEvent.movements[0].unit,'box');assert.equal(returnEvent.movements[0].baseUnit,'piece');
+
+            const feet=await Product.create({shopId:a.shop._id,name:'Gaz measured',slug:'gaz-measured',brand:'Wire',category:new mongoose.Types.ObjectId(),unit:'gaz',fractionalQuantity:true,
+                sellingUnits:[{unit:'foot',baseNumerator:1,baseDenominator:3}],costPrice:30,retailPrice:90,stockQuantity:5,averageCostMinor:3000});
+            const feetSale=await http('POST','/orders/create-order',{items:[{productId:String(feet._id),quantity:3,unit:'foot'}],saleType:'RETAIL',discountType:'NONE',discountValue:0,paidAmount:90,requestKey:'three-feet-sale'});
+            assert.equal(feetSale.status,201,JSON.stringify(feetSale.body));const feetOrder=await Order.findById(feetSale.body.data._id).lean();assert.equal(feetOrder.totalPrice,90);assert.equal(feetOrder.items[0].baseQuantityMicros,3_000_000);assert.equal((await Product.findById(feet._id)).stockQuantity,4);
+            const feetProfit=reportProfit([feetOrder],[],[],9000,0);assert.equal(feetProfit.costOfGoodsSoldMinor,3000);assert.equal(feetProfit.grossProfitMinor,6000);
+            assert.equal(coil.items[0].unit,'coil');assert.equal(coil.items[0].baseQuantityMicros,300_000_000);
+        });
+        await t.test('separate concurrent receipts serialize weighted-average updates without losing stock or cost',async()=>{
+            const race=await Product.create({shopId:a.shop._id,name:'Concurrent Weighted Cable',slug:'concurrent-weighted-cable',brand:'Wire',category:new mongoose.Types.ObjectId(),unit:'pcs',costPrice:100,retailPrice:200,stockQuantity:1,averageCostMinor:10000});
+            async function ready(tag,cost){const created=await http('POST','/purchases/',{reference:'PO-R-'+tag,requestKey:'race-po-'+tag,supplierId:String(supplier._id),items:[{productId:String(race._id),quantity:1,unitCostMinor:cost}]});assert.equal(created.status,200,JSON.stringify(created.body));return confirm(created.body.data.purchaseOrder);}
+            const poA=await ready('a',20000),poB=await ready('b',30000);
+            const receiptA={reference:'GR-R-A',requestKey:'race-gr-a',expectedRevision:poA.revision,items:[{productId:String(race._id),quantity:1}]};
+            const receiptB={reference:'GR-R-B',requestKey:'race-gr-b',expectedRevision:poB.revision,items:[{productId:String(race._id),quantity:1}]};
+            let responses=await Promise.all([http('POST',`/purchases/${poA._id}/receipts`,receiptA),http('POST',`/purchases/${poB._id}/receipts`,receiptB)]);
+            assert.equal(responses.filter(r=>r.status===200).length,1);assert.equal(responses.filter(r=>r.status===409).length,1);
+            const failed=responses[0].status===409?receiptA:receiptB,failedPo=responses[0].status===409?poA:poB;
+            const retry=await http('POST',`/purchases/${failedPo._id}/receipts`,failed);assert.equal(retry.status,200,JSON.stringify(retry.body));
+            const after=await Product.findById(race._id);assert.equal(after.stockQuantity,3);assert.equal(after.averageCostMinor,20000);
+            assert.equal(after.latestPurchaseCostMinor,responses[0].status===200?30000:20000);
+        });
         await t.test('corrections: role editing preserves identity and explicit company-brand products are scoped and live',async()=>{
             const path='/accounts/entities/'+company._id,body={expectedRevision:company.revision,roles:['COMPANY','SUPPLIER']};
-            assert.equal((await http('PATCH',path+'/roles',body)).status,200);assert.equal((await http('PATCH',path+'/roles',body)).status,409);
+            const roleUpdate=await http('PATCH',path+'/roles',body);assert.equal(roleUpdate.status,200,JSON.stringify(roleUpdate.body));assert.equal((await http('PATCH',path+'/roles',body)).status,409);
             assert.equal((await http('GET',path)).body.data._id,String(company._id));
             const created=await http('POST','/accounts/brands',{name:'Eagle',entityIds:[String(company._id)]});assert.equal(created.status,200);const brand=created.body.data;
             assert.equal((await http('GET',path+'/products')).body.data.entries.length,0);

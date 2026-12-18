@@ -3,12 +3,13 @@ import {api, query} from './client';
 import {returnQuantities} from './purchases';
 
 const empty=[];
-const quantity=value=>Number.isSafeInteger(value)&&value>=0;
-function total(values){const n=values.reduce((sum,value)=>sum+value,0);if(!Number.isSafeInteger(n))throw Error('Purchase quantities need review.');return n;}
+const quantity=value=>Number.isFinite(value)&&value>=0&&Math.abs(value*1_000_000-Math.round(value*1_000_000))<0.000001;
+const micro=value=>Math.round(value*1_000_000);
+function total(values){const n=values.reduce((sum,value)=>sum+micro(value),0);if(!Number.isSafeInteger(n))throw Error('Purchase quantities need review.');return n/1_000_000;}
 export function receivedQuantity(po){
   if(!po.items.every(i=>quantity(i.receivedQuantity)))return null;
-  const sum=po.items.reduce((n,i)=>n+i.receivedQuantity,0);
-  return Number.isSafeInteger(sum)?sum:null;
+  const sum=po.items.reduce((n,i)=>n+micro(i.receivedQuantity),0);
+  return Number.isSafeInteger(sum)?sum/1_000_000:null;
 }
 
 // Read-only presentation totals. All deliveries and return corrections are required.
@@ -32,15 +33,15 @@ export function purchaseQuantities(po,receipts,events){
     const positions=returnQuantities(receipt,events.filter(e=>String(e.receiptId)===String(receipt._id)));
     for(const line of receipt.items){
       if(!quantity(line.quantity)||!po.items.some(p=>String(p.productId)===String(line.productId)))throw Error('Delivery quantities need review.');
-      received[line.productId]=(received[line.productId]??0)+line.quantity;
-      returned[line.productId]=(returned[line.productId]??0)+positions[line.productId].returned;
+      received[line.productId]=(received[line.productId]??0)+micro(line.quantity);
+      returned[line.productId]=(returned[line.productId]??0)+micro(positions[line.productId].returned);
     }
   }
   const items=po.items.map(line=>{
-    if(!quantity(line.quantity)||!quantity(line.receivedQuantity)||line.receivedQuantity>line.quantity||(received[line.productId]??0)!==line.receivedQuantity)throw Error('Delivery history changed or is incomplete. Refresh this purchase.');
-    const back=returned[line.productId]??0;
-    if(!quantity(back)||back>line.receivedQuantity)throw Error('Return quantities need review.');
-    return {...line,returnedQuantity:back,keptQuantity:line.receivedQuantity-back};
+    if(!quantity(line.quantity)||!quantity(line.receivedQuantity)||micro(line.receivedQuantity)>micro(line.quantity)||(received[line.productId]??0)!==micro(line.receivedQuantity))throw Error('Delivery history changed or is incomplete. Refresh this purchase.');
+    const backMicro=returned[line.productId]??0,back=backMicro/1_000_000;
+    if(!quantity(back)||backMicro>micro(line.receivedQuantity))throw Error('Return quantities need review.');
+    return {...line,returnedQuantity:back,keptQuantity:(micro(line.receivedQuantity)-backMicro)/1_000_000};
   });
   return {items,received:total(items.map(i=>i.receivedQuantity)),returned:total(items.map(i=>i.returnedQuantity)),kept:total(items.map(i=>i.keptQuantity))};
 }

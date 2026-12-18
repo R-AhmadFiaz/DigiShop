@@ -1,18 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {activity,minorAmount,pakistanTime,pkr,purchaseItems,quantityItems,returnQuantities} from '../src/api/purchases.js';
+import {activity,minorAmount,minorForQuantity,pakistanTime,pkr,purchaseItems,quantityItems,returnQuantities} from '../src/api/purchases.js';
 
 test('purchase values use exact minor units and whole quantities',()=>{
   assert.equal(minorAmount('1234.56'),123456);
+  assert.equal(minorForQuantity(500000,1),500000);
+  assert.equal(minorForQuantity(10000,1.5),15000);
   assert.deepEqual(purchaseItems([{_id:'p',quantity:'2',cost:'1.25'}]),[{productId:'p',quantity:2,unitCostMinor:125}]);
+  assert.deepEqual(purchaseItems([{_id:'wire',quantity:'1',cost:'5000',unit:'coil',fractionalQuantity:true}]),[{productId:'wire',quantity:1,unit:'coil',unitCostMinor:500000}]);
+  assert.deepEqual(purchaseItems([{_id:'wire',quantity:'1.5',cost:'50',fractionalQuantity:true}]),[{productId:'wire',quantity:1.5,unitCostMinor:5000}]);
+  assert.deepEqual(purchaseItems([{_id:'bulbs',quantity:'0.5',cost:'1200',unit:'box',unitBase:'piece',purchaseUnits:[{unit:'box',baseNumerator:12,baseDenominator:1}],fractionalQuantity:false}]),[{productId:'bulbs',quantity:0.5,unit:'box',unitCostMinor:120000}]);
+  assert.throws(()=>purchaseItems([{_id:'bulbs',quantity:'0.1',cost:'1200',unit:'box',unitBase:'piece',purchaseUnits:[{unit:'box',baseNumerator:12,baseDenominator:1}],fractionalQuantity:false}]));
   for(const value of ['','-1','0.001','NaN','Infinity'])assert.throws(()=>minorAmount(value));
   assert.throws(()=>purchaseItems([]));assert.throws(()=>purchaseItems([{_id:'p',quantity:'1.5',cost:'1'}]));
 });
 test('purchase confirmation reviews validated line totals and clearly separates receipt and payment',()=>{
   const source=fs.readFileSync(new URL('../src/pages/owner/Purchases.jsx',import.meta.url),'utf8');
   assert.match(source,/confirmationType:'purchase-order'/);assert.match(source,/unitCostMinor:items\[index\]\.unitCostMinor/);
-  assert.match(source,/totalMinor:items\[index\]\.quantity\*items\[index\]\.unitCostMinor/);
+  assert.match(source,/totalMinor:minorForQuantity\(items\[index\]\.unitCostMinor,items\[index\]\.quantity\)/);
   const action=fs.readFileSync(new URL('../src/components/SupplierAction.jsx',import.meta.url),'utf8');
   for(const label of ['Supplier:','Product','Quantity','Unit price','Total','Order total','Stock and payment will be recorded separately.','Confirm order','Back'])assert.ok(action.includes(label));
   assert.doesNotMatch(source,/Automatic purchase reference|This does not receive stock or make a payment/);
@@ -24,6 +30,9 @@ test('receiving validates remaining units and does not silently receive ordered 
   const rows=[{productId:'p',quantity:5,receivedQuantity:2}],remaining=r=>r.quantity-r.receivedQuantity;
   assert.deepEqual(quantityItems(rows,{p:'1'},remaining),[{productId:'p',quantity:1}]);
   for(const value of ['','0','4','-1','1.5'])assert.throws(()=>quantityItems(rows,{p:value},remaining));
+  const boxes=[{productId:'bulbs',quantity:1,receivedQuantity:0,unit:'box',baseUnit:'piece',conversionNumerator:12,conversionDenominator:1,fractionalQuantity:false}];
+  assert.deepEqual(quantityItems(boxes,{bulbs:'0.5'},r=>r.quantity-r.receivedQuantity),[{productId:'bulbs',quantity:0.5}]);
+  assert.throws(()=>quantityItems(boxes,{bulbs:'0.1'},r=>r.quantity-r.receivedQuantity));
 });
 test('return eligibility includes multiple returns and linked reversals without changing original costs',()=>{
   const receipt={items:[{productId:'p',quantity:10,unitCostMinor:123}]};

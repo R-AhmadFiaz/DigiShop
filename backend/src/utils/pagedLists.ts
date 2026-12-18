@@ -45,7 +45,7 @@ export async function productPage(user: IUser, query: Record<string, unknown>, l
     if (brand) and.push({ brand: new RegExp("^\\s*" + literal(brand) + "\\s*$", "i") });
     if (lowStockOnly || query.lowStock === "true") and.push({ $expr: { $lte: ["$stockQuantity", "$minStockThreshold"] } });
     const filter = and.length ? { ...base, $and: and } : base;
-    const hidden = user.role === "CASHIER" ? "-costPrice" : "";
+    const hidden = user.role === "CASHIER" ? "-costPrice -averageCostMinor -latestPurchaseCostMinor" : "";
     const [recordCount, product, brandValues] = await Promise.all([
         Product.countDocuments(filter),
         // The legacy unsorted queries were answered by the {shopId, slug} index, so users saw

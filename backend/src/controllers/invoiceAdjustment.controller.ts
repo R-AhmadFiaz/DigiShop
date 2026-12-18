@@ -19,11 +19,12 @@ import {listQuery} from '../utils/listQuery.js';
 import {periodBounds} from '../utils/aiQuestions.js';
 import {salesSummary} from '../utils/salesReporting.js';
 import {invoiceAccountingEnabled, invoiceCashRouting, postIntegratedInvoiceEvent, throwAccountingTransactionError} from '../utils/invoiceAccountingIntegration.js';
+import {QUANTITY_SCALE,quantityMicros,toBaseMicros,microsNumber,stockMicros,conversionFor} from '../utils/quantityUnits.js';
 import type {CashRouting} from '../utils/invoiceAccountingIntegration.js';
 
-type Line = {lineId: string, productId: any, quantity: number, unitPrice: number, name?: string, brand?: string, unit?: string};
+type Line = {lineId: string, productId: any, quantity: number, unitPrice: number, unitCostMinor?: number|null, name?: string, brand?: string, unit?: string,baseUnit?:string,fractionalQuantity?:boolean,baseQuantityMicros?:number,conversionNumerator?:number,conversionDenominator?:number};
 type ReturnLine = {lineId: string, quantity: number, disposition: 'RESTOCK' | 'DAMAGED'};
-type Addition = {productId: string, quantity: number};
+type Addition = {productId: string, quantity: number,unit?:string,sourceLineId?:string};
 type AdjustmentInput = SettlementInput & CashRouting & {requestKey: string, expectedRevision: number, reason?: string, reasonSource?: 'USER' | 'SYSTEM',
     returns: ReturnLine[], additions: Addition[], discountType?: string, discountValue?: number, confirmationToken?: string};
 type Actor = {_id: any, shopId: any, role: string, username: string};
@@ -58,12 +59,12 @@ function validateInput(input: AdjustmentInput, kind: Operation = 'ADJUSTMENT') {
     const lines = new Set<string>();
     for (const item of input.returns) {
         if (!item || typeof item.lineId !== 'string' || lines.has(item.lineId) ||
-            !Number.isSafeInteger(item.quantity) || item.quantity < 1 ||
+            typeof item.quantity!=='number'||!Number.isFinite(item.quantity)||item.quantity<=0||Math.abs(item.quantity*QUANTITY_SCALE-Math.round(item.quantity*QUANTITY_SCALE))>0.000001||
             !['RESTOCK', 'DAMAGED'].includes(item.disposition)) throw new apiError(400, 'Invalid returned line');
         lines.add(item.lineId);
     }
     for (const item of input.additions) {
-        if (!item || !mongoose.isValidObjectId(item.productId) || !Number.isSafeInteger(item.quantity) || item.quantity < 1) {
+        if (!item || !mongoose.isValidObjectId(item.productId) || typeof item.quantity!=='number'||!Number.isFinite(item.quantity)||item.quantity<=0||Math.abs(item.quantity*QUANTITY_SCALE-Math.round(item.quantity*QUANTITY_SCALE))>0.000001||(item.sourceLineId!==undefined&&typeof item.sourceLineId!=='string')) {
             throw new apiError(400, 'Invalid added product');
         }
     }
@@ -87,9 +88,9 @@ function confirmationToken(order: any, plan: any, settlement: any, kind: Operati
     return createHash('sha256').update(JSON.stringify({kind, orderId: String(order._id), shopId: String(order.shopId),
         revision: order.revision ?? 0, status: order.status, before: [plan.before.totalMinor, plan.before.settledMinor, plan.before.dueMinor],
         after: [plan.after.totalMinor, plan.after.discountMinor, settlement.settledMinor, settlement.dueMinor],
-        items: plan.after.items.map((i: any) => ({productId: String(i.productId), quantity: i.quantity, unitPrice: i.unitPrice, name: i.name, brand: i.brand, unit: i.unit})),
+        items: plan.after.items.map((i: any) => ({productId: String(i.productId), quantity: i.quantity, unitPrice: i.unitPrice, name: i.name, brand: i.brand, unit: i.unit,baseQuantityMicros:i.baseQuantityMicros,conversionNumerator:i.conversionNumerator,conversionDenominator:i.conversionDenominator})),
         movements: plan.movements.map((m: any) => ({productId: String(m.productId), lineId: m.kind === 'RETURN' ? m.lineId : undefined,
-            kind: m.kind, quantity: m.quantity, price: m.unitPriceMinor, disposition: m.disposition})),
+            kind: m.kind, quantity: m.quantity, baseQuantityMicros:m.baseQuantityMicros,price: m.unitPriceMinor, disposition: m.disposition})),
         financial: [settlement.cashReceivedMinor, settlement.creditRedeemedMinor, settlement.cashRefundMinor,
             settlement.creditIssuedMinor, settlement.creditRestoredMinor], recipient: String(settlement.recipientId ?? order.customerId ?? ''),
         ...(invoiceAccountingEnabled() ? {cashRouting: routing ?? {}} : {})})).digest('hex');
@@ -147,7 +148,7 @@ export function invoicePreview(kind: Operation) {
             if ((order.revision ?? 0) !== input.expectedRevision) throw new apiError(409, 'Invoice changed; reload before preview');
             const planned = operationInput(order, input, kind);
             const products = await Product.find({shopId: req.user.shopId, _id: {$in: [...order.items.map(i => i.productId), ...input.additions.map(i => i.productId)]}})
-                .select('name brand unit retailPrice wholesalePrice stockQuantity shopId').session(session);
+                .select('name brand unit retailPrice wholesalePrice stockQuantity shopId fractionalQuantity sellingUnits purchaseUnits').session(session);
             const plan = planInvoiceAdjustment(order.toObject(), planned, products, kind !== 'ADJUSTMENT');
             const funding = await verifiedInvoiceFunding(order, session);
             const requirements = settlementPlan(plan.after.totalMinor, funding.cashNetMinor + funding.creditNetMinor, funding.creditNetMinor);
@@ -234,14 +235,19 @@ export function planInvoiceAdjustment(order: any, input: AdjustmentInput, produc
     }
     const before = {items: items.map(item => ({...item})), ...beforeTotals, settledMinor, dueMinor,
         discountType: order.discountType, discountValue: order.discountValue};
-    const movements: {lineId: string, productId: any, kind: 'RETURN' | 'ADD', quantity: number,
-        unitPriceMinor: number, stockDelta: number, disposition?: 'RESTOCK' | 'DAMAGED'}[] = [];
+    const movements: {lineId: string, productId: any, kind: 'RETURN' | 'ADD', quantity: number,unit:string,baseUnit:string,baseQuantityMicros:number,conversionNumerator:number,conversionDenominator:number,
+        unitPriceMinor: number, unitCostMinor: number|null, stockDelta: number, disposition?: 'RESTOCK' | 'DAMAGED'}[] = [];
     for (const returned of input.returns) {
         const item = items.find(line => line.lineId === returned.lineId);
-        if (!item || returned.quantity > item.quantity) throw new apiError(400, 'Returned quantity exceeds remaining invoice quantity');
-        item.quantity -= returned.quantity;
-        movements.push({lineId: item.lineId, productId: item.productId, kind: 'RETURN', quantity: returned.quantity,
-            unitPriceMinor: moneyMinor(item.unitPrice), stockDelta: returned.disposition === 'RESTOCK' ? returned.quantity : 0,
+        if (!item) throw new apiError(400, 'Returned invoice line is unavailable');
+        const returnMicros=quantityMicros(returned.quantity,true,'return quantity'),remainingMicros=quantityMicros(item.quantity,true,'remaining invoice quantity');
+        if(returnMicros>remainingMicros)throw new apiError(400,'Returned quantity exceeds remaining invoice quantity');
+        const numerator=item.conversionNumerator??1,denominator=item.conversionDenominator??1,baseMicros=toBaseMicros(returnMicros,{baseNumerator:numerator,baseDenominator:denominator});
+        if(!item.fractionalQuantity&&baseMicros%QUANTITY_SCALE!==0)throw new apiError(400,'This product requires whole base-unit quantities');
+        item.quantity=microsNumber(remainingMicros-returnMicros);if(Number.isSafeInteger(item.baseQuantityMicros))item.baseQuantityMicros=Number(item.baseQuantityMicros)-baseMicros;
+        movements.push({lineId: item.lineId, productId: item.productId, kind: 'RETURN', quantity: returned.quantity,unit:item.unit??item.baseUnit??'units',baseUnit:item.baseUnit??item.unit??'units',baseQuantityMicros:baseMicros,conversionNumerator:numerator,conversionDenominator:denominator,
+            unitPriceMinor: moneyMinor(item.unitPrice), unitCostMinor: Number.isSafeInteger(item.unitCostMinor) ? item.unitCostMinor! : null,
+            stockDelta: returned.disposition === 'RESTOCK' ? microsNumber(baseMicros) : 0,
             disposition: returned.disposition});
     }
     items = items.filter(item => item.quantity > 0);
@@ -250,12 +256,17 @@ export function planInvoiceAdjustment(order: any, input: AdjustmentInput, produc
         if (!product) throw new apiError(404, 'Product not found in shop');
         const price = order.saleType === 'WHOLESALE' ? product.wholesalePrice : product.retailPrice;
         if (order.saleType === 'WHOLESALE' && !price) throw new apiError(400, 'Wholesale price required');
-        const unitPriceMinor = moneyMinor(price);
+        const source=addition.sourceLineId?items.find((line:any)=>line.lineId===addition.sourceLineId&&String(line.productId)===addition.productId):null;
+        if(addition.sourceLineId&&!source)throw new apiError(409,'Original invoice unit conversion is unavailable; refresh the invoice');
+        const conversion=source?{unit:source.unit??product.unit,baseNumerator:source.conversionNumerator??1,baseDenominator:source.conversionDenominator??1}:conversionFor(product,addition.unit??product.unit,'selling'),fractional=source?!!source.fractionalQuantity:!!product.fractionalQuantity,enteredMicros=quantityMicros(addition.quantity,true,'added quantity'),baseMicros=toBaseMicros(enteredMicros,conversion);
+        if(!fractional&&baseMicros%QUANTITY_SCALE!==0)throw new apiError(400,'This product requires whole base-unit quantities');
+        const unitPriceMinor = Math.round(moneyMinor(price)*conversion.baseNumerator/conversion.baseDenominator);
         const item: Line = {lineId: new mongoose.Types.ObjectId().toString(), productId: product._id,
-            quantity: addition.quantity, unitPrice: moneyMajor(unitPriceMinor), name: product.name, brand: product.brand, unit: product.unit};
+            quantity: addition.quantity, unitPrice: moneyMajor(unitPriceMinor), name: product.name, brand: product.brand, unit: conversion.unit,baseUnit:product.unit,fractionalQuantity:fractional,baseQuantityMicros:baseMicros,conversionNumerator:conversion.baseNumerator,conversionDenominator:conversion.baseDenominator};
         items.push(item);
-        movements.push({lineId: item.lineId, productId: item.productId, kind: 'ADD', quantity: item.quantity,
-            unitPriceMinor, stockDelta: -item.quantity});
+        movements.push({lineId: item.lineId, productId: item.productId, kind: 'ADD', quantity: item.quantity,unit:item.unit??product.unit,baseUnit:product.unit,baseQuantityMicros:baseMicros,conversionNumerator:conversion.baseNumerator,conversionDenominator:conversion.baseDenominator,
+            unitPriceMinor, unitCostMinor: Number.isSafeInteger(product.averageCostMinor) ? product.averageCostMinor : null,
+            stockDelta: -microsNumber(baseMicros)});
     }
     const discountType = input.discountType ?? order.discountType;
     const discountValue = input.discountValue ?? order.discountValue;
@@ -349,9 +360,27 @@ async function applyInvoiceOperation(actor: Actor, orderId: string, input: Adjus
         for (const movement of movements) {
             const productFilter: any = {_id: movement.productId, shopId: actor.shopId};
             if (movement.stockDelta < 0) productFilter.stockQuantity = {$gte: -movement.stockDelta};
-            const product = await Product.findOneAndUpdate(productFilter, {$inc: {stockQuantity: movement.stockDelta}}, {session, new: true});
+            const current = await Product.findOne(productFilter).session(session);
+            if (!current) throw new apiError(409, 'Product missing or insufficient sellable stock');
+            const currentQty=current.stockQuantity,currentMicros=stockMicros(currentQty),currentAverage=Number.isSafeInteger(current.averageCostMinor)?current.averageCostMinor!:null,movementMicros=stockMicros(Math.abs(movement.stockDelta));
+            let nextAverage=currentAverage;
+            if(movement.stockDelta>0){
+                const movementCost=movement.unitCostMinor;
+                if(currentMicros===0)nextAverage=movementCost ?? null;
+                else if(currentAverage===null||movementCost===null||movementCost===undefined)nextAverage=null;
+                else {
+                    const total=currentMicros+movementMicros;
+                    const numerator=BigInt(currentMicros)*BigInt(currentAverage)+BigInt(movementMicros)*BigInt(movementCost!);
+                    nextAverage=Number((numerator+BigInt(Math.floor(total/2)))/BigInt(total));
+                    if(!Number.isSafeInteger(nextAverage))throw new apiError(409,'Average inventory cost exceeds the safe money range');
+                }
+            }
+            const nextMicros=currentMicros+Math.round(movement.stockDelta*QUANTITY_SCALE);
+            const product = await Product.findOneAndUpdate({...productFilter,stockQuantity:currentQty,averageCostMinor:currentAverage},
+                {$set:{stockQuantity:microsNumber(nextMicros),averageCostMinor:nextAverage}}, {session,new:true,runValidators:true});
             if (!product) throw new apiError(409, 'Product missing or insufficient sellable stock');
             await StockLog.create([{productId: movement.productId, quantityDelta: movement.stockDelta,
+                ...(movement.unit?{unit:movement.unit}:{}),...(movement.baseUnit?{baseUnit:movement.baseUnit}:{}),conversionNumerator:movement.conversionNumerator,conversionDenominator:movement.conversionDenominator,
                 reason: movement.kind === 'ADD' ? 'Invoice adjustment: added' : `Invoice adjustment: ${movement.disposition}`,
                 returnedQuantity: movement.kind === 'RETURN' ? movement.quantity : 0,
                 ...(movement.disposition ? {disposition: movement.disposition} : {}),

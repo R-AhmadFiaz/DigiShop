@@ -79,12 +79,12 @@ await test('isolated real MongoDB replica-set invoice adjustment tests', {skip: 
             return {status: response.status, body: await response.json(), cache: response.headers.get('cache-control')};
         }
         let sequence = 0;
-        async function fixture({stock = 0, paid = 100, legacy = false, status = 'DELIVERED', customerId} = {}) {
+        async function fixture({stock = 0, paid = 100, legacy = false, status = 'DELIVERED', customerId, costed = false} = {}) {
             const product = await Product.create({name: 'Cable ' + ++sequence, brand: 'Wire', slug: 'cable-' + sequence,
-                category, unit: 'm', shopId: shop._id, costPrice: 20, retailPrice: 50, wholesalePrice: 40, stockQuantity: stock});
+                category, unit: 'm', shopId: shop._id, costPrice: 20, averageCostMinor:costed?10000:null, retailPrice: 50, wholesalePrice: 40, stockQuantity: stock});
             const order = await Order.create({shopId: shop._id, invoiceNo: 'LEGACY-INV-' + sequence, type: 'INVOICE', status,
                 createdBy: ownerId, createdByName: 'Historical seller', saleType: 'RETAIL',
-                items: [{productId: product._id, quantity: 2, unitPrice: 50, name: 'Original cable', brand: 'Wire', unit: 'm'}],
+                items: [{productId: product._id, quantity: 2, unitPrice: 50, ...(costed?{unitCostMinor:10000}:{}), name: 'Original cable', brand: 'Wire', unit: 'm'}],
                 subtotal: 100, discountType: 'NONE', discountValue: 0, discountAmount: 0, totalPrice: 100, paidAmount: paid, amountDue: 100 - paid,
                 ...(customerId ? {customerId} : {})});
             if (legacy) await Order.collection.updateOne({_id: order._id}, {$unset: {revision: '', originalSnapshot: '', 'items.0.lineId': ''}});
@@ -108,6 +108,28 @@ await test('isolated real MongoDB replica-set invoice adjustment tests', {skip: 
             assert.equal(await InvoiceAdjustment.countDocuments({orderId: order._id}), 1);
             await assert.rejects(applyInvoiceAdjustment(actor, String(order._id), {...input, reason: 'Different request'}), /key already used/);
             first.reason = 'Tampered'; await assert.rejects(first.save(), /immutable/);
+        });
+        await t.test('restock and exchange preserve original unit costs and weighted-average valuation atomically',async()=>{
+            const {product,order,input}=await fixture({stock:5,costed:true});
+            const event=await applyInvoiceAdjustment(actor,String(order._id),input);
+            assert.equal(event.before.items[0].unitCostMinor,10000);assert.equal(event.movements.find(m=>m.kind==='RETURN').unitCostMinor,10000);
+            assert.equal(event.movements.find(m=>m.kind==='ADD').unitCostMinor,10000);
+            const saved=await Product.findById(product._id);assert.equal(saved.stockQuantity,5);assert.equal(saved.averageCostMinor,10000);
+            assert.equal((await Order.findById(order._id)).originalSnapshot.items[0].unitCostMinor,10000);
+        });
+        await t.test('fractional measured returns restore exact base stock and historical cost once',async()=>{
+            const product=await Product.create({name:'Measured return wire',brand:'Wire',slug:'measured-return-'+Date.now(),category,unit:'gaz',fractionalQuantity:true,
+                shopId:shop._id,costPrice:50,averageCostMinor:5000,retailPrice:80,wholesalePrice:70,stockQuantity:0.5});
+            const order=await Order.create({shopId:shop._id,invoiceNo:'MEASURED-RETURN-'+Date.now(),type:'INVOICE',status:'DELIVERED',createdBy:ownerId,createdByName:'Original seller',saleType:'RETAIL',
+                items:[{productId:product._id,quantity:3.5,unitPrice:80,name:'Measured return wire',brand:'Wire',unit:'gaz',baseUnit:'gaz',fractionalQuantity:true,baseQuantityMicros:10_500_000,conversionNumerator:1,conversionDenominator:1,unitCostMinor:5000}],
+                subtotal:280,discountType:'NONE',discountValue:0,discountAmount:0,totalPrice:280,paidAmount:280,amountDue:0});
+            const input={requestKey:'fractional-return-'+Date.now(),expectedRevision:0,reason:'Measured partial return',returns:[{lineId:order.items[0].lineId,quantity:0.5,disposition:'RESTOCK'}],additions:[],cashRefundAmount:40};
+            const first=await applyInvoiceAdjustment(actor,String(order._id),input),replay=await applyInvoiceAdjustment(actor,String(order._id),input);
+            assert.equal(String(first._id),String(replay._id));
+            const saved=await Product.findById(product._id);assert.equal(saved.stockQuantity,1);assert.equal(saved.averageCostMinor,5000);
+            const changed=await Order.findById(order._id);assert.equal(changed.items[0].quantity,3);assert.equal(changed.items[0].baseQuantityMicros,9_000_000);assert.equal(changed.totalPrice,240);
+            const movement=first.movements.find(row=>row.kind==='RETURN');assert.equal(movement.quantity,0.5);assert.equal(movement.baseQuantityMicros,1_500_000);assert.equal(movement.unitCostMinor,5000);
+            const log=await StockLog.findOne({referenceId:order._id});assert.equal(log.quantityDelta,0.5);assert.equal(await StockLog.countDocuments({referenceId:order._id}),1);
         });
         await t.test('DAMAGED cannot fund same-product replacement; insufficient stock rolls back invoice claim', async () => {
             const {product, order, input} = await fixture(); input.returns[0].disposition = 'DAMAGED';

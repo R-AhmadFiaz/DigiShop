@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { api } from "../api/client";
 import { useLoad } from "../api/hooks";
-import { lineRate, salePayment, saleTotals, validateSale } from "../api/sale";
+import { lineRate, salePayment, saleTotals, validateSale,baseQuantityMicros } from "../api/sale";
 import {useProductSearch} from '../api/productSearch';
 import ProductFilters from './ProductFilters';
 import { clearPending, journalKey, readPending, requestKey, savePending, uncertain } from "../api/invoice";
@@ -125,6 +125,7 @@ export default function POS({ quotation = false, onConvertQuotation, screen = fa
       stockQuantity,
       retailPrice,
       wholesalePrice,
+      fractionalQuantity,sellingUnits,
     } = product;
     const counterProduct = {
       _id,
@@ -134,6 +135,7 @@ export default function POS({ quotation = false, onConvertQuotation, screen = fa
       stockQuantity,
       retailPrice,
       wholesalePrice,
+      fractionalQuantity,sellingUnits,baseUnit:unit,
     };
     setError("");
     editingRow.current=null;setSelectedRow(product._id);
@@ -199,6 +201,7 @@ export default function POS({ quotation = false, onConvertQuotation, screen = fa
         items: cart.map((line) => ({
           productId: line._id,
           quantity: Number(line.quantity),
+          unit:line.unit,
           ...(line.unitPrice!==undefined?{unitPrice:Number(line.unitPrice)}:{}),
           ...(line.itemDiscount!==undefined?{itemDiscount:Number(line.itemDiscount)}:{}),
         })),
@@ -209,7 +212,7 @@ export default function POS({ quotation = false, onConvertQuotation, screen = fa
           ? { paidAmount, requestKey: requestKey(), ...(customer ? { customerId: customer._id } : {}), ...(creditAmount > 0 ? { creditAmount } : {}), ...(paymentAccounts.data?.accountingEnabled && paidAmount > 0 ? { receiptAccountId } : {}) }
           : {}),
       };
-      const journaled = !quotation && (retry || paymentAccounts.data?.accountingEnabled || body.creditAmount > 0);
+      const journaled = !quotation;
       if (journaled) {
         savePending(storageKey, { body });
         setPending({ body });
@@ -383,19 +386,21 @@ export default function POS({ quotation = false, onConvertQuotation, screen = fa
                       {cart.map(line=>{
                         const rate=lineRate(line,saleType),price=rate.price;
                         const rowError=validateSale([line],saleType,'NONE',0,Math.round(rate.net*Number(line.quantity)*100)/100,null,quotation);
-                        const step=delta=>{const next=(Number(line.quantity)||0)+delta;if(next<1)return;if(next>line.stockQuantity){setError('Only '+line.stockQuantity+' in stock for '+line.name+'.');return;}setError('');setQuantity(line._id,next);};
+                        const quantityStep=line.fractionalQuantity?0.1:line.unit!==line.baseUnit?0.5:1;
+                        const step=delta=>{const next=Math.round(((Number(line.quantity)||0)+delta)*1_000_000)/1_000_000,base=baseQuantityMicros({...line,quantity:next});if(next<0.000001)return;if(base===null||!line.fractionalQuantity&&base%1_000_000!==0){setError('This product requires whole base-unit quantities.');return;}if(base>Math.round(line.stockQuantity*1_000_000)){setError('Only '+line.stockQuantity+' '+line.baseUnit+' in stock for '+line.name+'.');return;}setError('');setQuantity(line._id,next);};
                         return (
                           <tr key={line._id} id={'pos-row-'+line._id} className={selectedRow===line._id?'sale-line-selected':''} onFocus={()=>beginEdit(line)} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))editingRow.current=null;}} onKeyDown={e=>lineKeys(e,line,rate)}>
                             <td>
                               {line.name}
                               <small className="text-body-secondary ms-2">{line.brand}</small>
+                              {!!line.sellingUnits?.length&&<select className="form-select form-select-sm mt-1" aria-label={'Selling unit for '+line.name} value={line.unit} onChange={e=>setCart(current=>current.map(p=>p._id===line._id?{...p,unit:e.target.value,unitPrice:undefined,itemDiscount:undefined}:p))}><option value={line.baseUnit}>{line.baseUnit}</option>{line.sellingUnits.map(u=><option key={u.unit} value={u.unit}>{u.unit}</option>)}</select>}
                               {rowError&&<small role="status" className="d-block text-danger">{rowError}</small>}
                             </td>
                             <td>
                               <div className="sale-qty">
-                                <button type="button" className="btn btn-outline-secondary btn-sm" tabIndex={-1} aria-label={'Decrease quantity of '+line.name} disabled={Number(line.quantity)<=1} onClick={()=>step(-1)}>−</button>
-                                <input className="form-control form-control-sm quantity" aria-invalid={!!rowError} data-item-field="quantity" ref={node=>{(itemInputs.current[line._id]??={}).quantity=node;}} aria-label={'Quantity for '+line.name} type="number" min="1" step="1" max={line.stockQuantity} value={line.quantity} onChange={e=>setQuantity(line._id,e.target.value)}/>
-                                <button type="button" className="btn btn-outline-secondary btn-sm" tabIndex={-1} aria-label={'Increase quantity of '+line.name} onClick={()=>step(1)}>+</button>
+                                <button type="button" className="btn btn-outline-secondary btn-sm" tabIndex={-1} aria-label={'Decrease quantity of '+line.name} disabled={Number(line.quantity)<=quantityStep} onClick={()=>step(-quantityStep)}>−</button>
+                                <input className="form-control form-control-sm quantity" aria-invalid={!!rowError} data-item-field="quantity" ref={node=>{(itemInputs.current[line._id]??={}).quantity=node;}} aria-label={'Quantity for '+line.name} type="number" min={line.fractionalQuantity||line.unit!==line.baseUnit?'0.000001':'1'} step={line.fractionalQuantity||line.unit!==line.baseUnit?'any':'1'} value={line.quantity} onChange={e=>setQuantity(line._id,e.target.value)}/>
+                                <button type="button" className="btn btn-outline-secondary btn-sm" tabIndex={-1} aria-label={'Increase quantity of '+line.name} onClick={()=>step(quantityStep)}>+</button>
                               </div>
                             </td>
                             <td><input className="form-control form-control-sm item-rate" aria-label={'Selling price for '+line.name} aria-invalid={!!rowError} data-item-field="price" ref={node=>{(itemInputs.current[line._id]??={}).price=node;}} type="number" min="0" step="0.01" value={line.unitPrice??price} onChange={e=>setCart(rows=>rows.map(p=>p._id===line._id?{...p,unitPrice:e.target.value}:p))}/></td>
@@ -511,6 +516,7 @@ export default function POS({ quotation = false, onConvertQuotation, screen = fa
                       <tr key={line._id} id={'pos-row-'+line._id} className={selectedRow===line._id?'pos-row-selected':''} onFocus={()=>beginEdit(line)} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))editingRow.current=null;}} onKeyDown={e=>lineKeys(e,line,rate)}>
                         <td>
                           {line.name}
+                          {!!line.sellingUnits?.length&&<select className="form-select form-select-sm mt-1" aria-label={'Selling unit for '+line.name} value={line.unit} onChange={e=>setCart(current=>current.map(p=>p._id===line._id?{...p,unit:e.target.value,unitPrice:undefined,itemDiscount:undefined}:p))}><option value={line.baseUnit}>{line.baseUnit}</option>{line.sellingUnits.map(u=><option key={u.unit} value={u.unit}>{u.unit}</option>)}</select>}
                           {rowError&&<small role="status" className="d-block text-danger">{rowError}</small>}
                           <small className="d-block text-body-secondary">
                             {line.brand}
@@ -521,9 +527,8 @@ export default function POS({ quotation = false, onConvertQuotation, screen = fa
                             className="form-control form-control-sm quantity" aria-invalid={!!rowError} data-item-field="quantity" ref={node=>{(itemInputs.current[line._id]??={}).quantity=node;}}
                             aria-label={"Quantity for " + line.name}
                             type="number"
-                            min="1"
-                            step="1"
-                            max={quotation ? undefined : line.stockQuantity}
+                            min={line.fractionalQuantity||line.unit!==line.baseUnit?'0.000001':'1'}
+                            step={line.fractionalQuantity||line.unit!==line.baseUnit?'any':'1'}
                             value={line.quantity}
                             onChange={(e) =>
                               setCart((current) =>

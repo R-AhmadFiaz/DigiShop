@@ -27,10 +27,12 @@ const uri = `mongodb://127.0.0.1:${mongoPort}/${dbName}?directConnection=true`;
 const origin = `http://127.0.0.1:${webPort}`, base = `http://127.0.0.1:${apiPort}/api/v2`;
 Object.assign(process.env, {
   DOTENV_CONFIG_PATH: path.join(temp, 'does-not-exist.env'), NODE_ENV: 'test',
-  MONGO_DB_URI: uri, CORS_ORIGIN: origin, OPENAI_API_KEY: 'isolated-no-provider-calls',
+  MONGO_DB_URI: uri, CORS_ORIGIN: origin,
+  DIGISHOP_RETAIL_MARKUP_PERCENT: '60', DIGISHOP_WHOLESALE_MARKUP_PERCENT: '40',
   ACCESS_TOKEN_SECRET: 'disposable-live-browser-access', REFRESH_TOKEN_SECRET: 'disposable-live-browser-refresh',
   ACCESS_TOKEN_EXPIRY: '15m', REFRESH_TOKEN_EXPIRY: '7d',
 });
+for(const key of ['OPENAI_API_KEY','CLOUDINARY_CLOUD_NAME','CLOUDINARY_API_KEY','CLOUDINARY_API_SECRET'])delete process.env[key];
 const {app} = await import('../dist/app.js');
 const {User} = await import('../dist/models/user.model.js');
 const {Shop} = await import('../dist/models/shop.model.js');
@@ -57,8 +59,8 @@ function send(method, params = {}) { return new Promise((resolve, reject) => { c
 async function evaluate(expression) { const result = await send('Runtime.evaluate', {expression: `(async()=>(${expression}))()`, awaitPromise: true, returnByValue: true}); if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails)); return result.result.value; }
 async function wait(expression) { for (let n = 0; n < 160; n++) { if (await evaluate(expression)) return; await sleep(75); } throw new Error('UI timeout: ' + expression + '\n' + await evaluate('document.body.innerText')); }
 async function click(text) { await evaluate('(()=>{const a=[...document.querySelectorAll(".sidebar a")].find(a=>a.textContent.trim()==='+JSON.stringify(text)+');if(a){let p=a.parentElement;while(p){if(p.tagName==="DETAILS")p.open=true;p=p.parentElement;}}})()'); await wait(`(()=>{const e=[...document.querySelectorAll('button,a,summary')].find(e=>e.textContent.trim()===${JSON.stringify(text)}&&e.getClientRects().length&&!e.matches(':disabled'));if(!e)return false;e.click();return true;})()`); }
-async function fill(selector, value) { await wait(`document.querySelector(${JSON.stringify(selector)})?.matches(':enabled')`); await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});for(let d=e.closest('details');d;d=d.parentElement?.closest('details'))if(!d.open)d.querySelector('summary').click();Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(String(value))});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`); }
-async function label(name, value) { if(name==='Reason'&&!await evaluate('[...document.querySelectorAll("label")].some(l=>l.textContent.trim()==="Reason")')&&await evaluate('[...document.querySelectorAll("label")].some(l=>l.textContent.includes("Payment note (Optional)"))'))name='Payment note (Optional)'; await wait(`[...document.querySelectorAll('label')].some(e=>e.textContent.trim().startsWith(${JSON.stringify(name)}))`); const selector = await evaluate(`(()=>{const e=[...document.querySelectorAll('label')].find(e=>e.textContent.trim().startsWith(${JSON.stringify(name)})).querySelector('input');e.id='integration-field';return '#integration-field';})()`); await fill(selector, value); await evaluate(`document.querySelector('#integration-field').removeAttribute('id')`); }
+async function fill(selector, value) { await wait(`document.querySelector(${JSON.stringify(selector)})?.matches(':enabled')`); await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});for(let d=e.closest('details');d;d=d.parentElement?.closest('details'))if(!d.open)d.querySelector('summary').click();const proto=e.tagName==='SELECT'?HTMLSelectElement.prototype:e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(e,${JSON.stringify(String(value))});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`); }
+async function label(name, value) { if(name==='Reason'&&!await evaluate('[...document.querySelectorAll("label")].some(l=>l.textContent.trim()==="Reason")')&&await evaluate('[...document.querySelectorAll("label")].some(l=>l.textContent.includes("Payment note (Optional)"))'))name='Payment note (Optional)'; await wait(`[...document.querySelectorAll('label')].some(e=>e.textContent.trim().startsWith(${JSON.stringify(name)}))`); const selector = await evaluate(`(()=>{const e=[...document.querySelectorAll('label')].find(e=>e.textContent.trim().startsWith(${JSON.stringify(name)})).querySelector('input,select,textarea');if(!e)throw Error('No form control for label '+${JSON.stringify(name)});e.id='integration-field';return '#integration-field';})()`); await fill(selector, value); await evaluate(`document.querySelector('#integration-field').removeAttribute('id')`); }
 async function browserHttp(method, route, body) { return evaluate(`fetch(${JSON.stringify(base + route)},{method:${JSON.stringify(method)},credentials:'include',headers:{'Content-Type':'application/json'},${body ? `body:JSON.stringify(${JSON.stringify(body)}),` : ''}}).then(async r=>({status:r.status,body:await r.json()}))`); }
 async function navigation(route) { await send('Page.navigate', {url: origin + route}); await wait(`!!document.querySelector('.sidebar')`); }
 async function login(username) { await send('Network.clearBrowserCookies'); await send('Page.navigate', {url: origin + '/login'}); await fill('[name=identity]', username); await fill('[name=password]', 'local-test-password'); await click('Sign in'); await wait(`!!document.querySelector('.sidebar')`); }
@@ -113,10 +115,10 @@ try{
   await done(child(process.execPath,[path.join(frontend,'node_modules/vite/bin/vite.js'),'build','--outDir',out],{cwd:frontend,env:{...process.env,NODE_ENV:'production',VITE_API_BASE_URL:base}}));
   child(process.execPath,[path.join(frontend,'node_modules/vite/bin/vite.js'),'preview','--host','127.0.0.1','--port',String(webPort),'--strictPort','--outDir',out],{cwd:frontend});
   for(let n=0;;n++){try{if((await fetch(origin)).ok)break;}catch{}assert.ok(n<100);await sleep(100);}
-  child(chromeBinary,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--remote-debugging-port='+debugPort,'--user-data-dir='+path.join(temp,'chrome'),'about:blank']);
+  child(chromeBinary,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1','--remote-debugging-port='+debugPort,'--user-data-dir='+path.join(temp,'chrome'),'about:blank']);
   let page;for(let n=0;!page;n++){try{page=(await(await fetch(`http://127.0.0.1:${debugPort}/json`)).json()).find(p=>p.type==='page');}catch{}assert.ok(n<100);await sleep(100);}
   socket=new WebSocket(page.webSocketDebuggerUrl);await new Promise(r=>socket.addEventListener('open',r,{once:true}));
-  socket.addEventListener('message',async event=>{const m=JSON.parse(event.data);if(m.id){const item=waiting.get(m.id);if(item){clearTimeout(item.timer);waiting.delete(m.id);m.error?item.reject(Error(m.error.message)):item.resolve(m.result);}}else if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text);else if(m.method==='Page.javascriptDialogOpening')await send('Page.handleJavaScriptDialog',{accept:true});});
+  socket.addEventListener('message',async event=>{const m=JSON.parse(event.data);if(m.id){const item=waiting.get(m.id);if(item){clearTimeout(item.timer);waiting.delete(m.id);m.error?item.reject(Error(m.error.message)):item.resolve(m.result);}}else if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);else if(m.method==='Page.javascriptDialogOpening')await send('Page.handleJavaScriptDialog',{accept:true});});
   await send('Page.enable');await send('Runtime.enable');await send('Network.enable');await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
   await login(owner.username);
   await navigation('/owner/accounts/companies');await click('Add supplier');await fill('[name=name]','Integration Supplier');await fill('[name=phoneNo]','03001234567');await fill('[name=address]','Local integration market');await click('Save supplier');await wait(`!document.querySelector('dialog:not(.navigation-drawer)[open]')&&document.body.innerText.includes('Integration Supplier')`);
@@ -375,18 +377,18 @@ try{
   await verifyMain({stock:13,payable:10000,cash:7000,bank:49000});
   pass('setup prevents resetting active books, preserves original shop records and remains OWNER-only');
   await navigation('/owner/reports');await wait(`document.body.innerText.includes('Net Sales')`);
-  await click('View limitations');await wait("!!document.querySelector('#report-notes-title')");assert.ok(await evaluate(`document.body.innerText.includes('Profit & Loss') && document.body.innerText.includes('cost at sale')`));
-  assert.ok(await evaluate(`document.body.innerText.includes('Estimated Stock Value') && document.body.innerText.includes('not sales or profit')`));
+  await click('View limitations');await wait("!!document.querySelector('#report-notes-title')");assert.ok(await evaluate(`document.body.innerText.includes('Profit & Loss') && document.body.innerText.includes('sale-time weighted-average cost')`));
+  assert.ok(await evaluate(`document.body.innerText.includes('Inventory Value') && document.body.innerText.includes('not sales or profit')`));
   await click('Close');
   const reportDay=new Date().toISOString().slice(0,10);
   await label('From',reportDay);await label('To',reportDay);await click('Show reports');await wait(`document.body.innerText.includes('Net Sales')`);
   const report=ok(await get('/accounts/reports?from='+reportDay+'T00:00:00.000Z&to='+new Date(Date.parse(reportDay+'T00:00:00.000Z')+86400000).toISOString()));
-  assert.equal(report.profit.status,'UNAVAILABLE');assert.equal(report.inventory.entries.find(p=>p.id===String(product._id)).quantity,13);
+  assert.equal(report.profit.status,'RECORDED');assert.equal(report.inventory.entries.find(p=>p.id===String(product._id)).quantity,13);
   assert.equal(report.cashBank.entries.find(a=>a.id===String(cash._id)).currentBalanceMinor,7000);
   assert.equal(report.cashBank.entries.find(a=>a.id===String(bank._id)).currentBalanceMinor,49000);
   assert.equal(report.capital.balanceMinor,0);assert.equal(report.expenses.netMinor,0);
   await navigation('/owner/reports');await wait(`document.body.innerText.includes('Net Sales')`);
-  pass('financial reports real OWNER UI, UTC filters, refresh, persisted cash/bank/stock, capital/expense reversal totals and unavailable profit');
+  pass('financial reports real OWNER UI, UTC filters, refresh, persisted cash/bank/stock, capital/expense reversal totals and recorded sale-time profit');
   delete process.env.BUSINESS_ACCOUNTING_ENABLED;await navigation('/owner/reports');await wait(`document.body.innerText.includes('Unavailable')`);await click('View limitations');await wait(`document.body.innerText.includes('financial balances are unavailable')`);
   assert.ok(await evaluate(`document.body.innerText.includes('Net Sales') && document.body.innerText.includes('Unavailable')`));
   process.env.BUSINESS_ACCOUNTING_ENABLED='true';
@@ -450,8 +452,8 @@ try{
   const openingRequest=requests.filter(r=>r.method==='POST'&&r.path===('/api/v2/accounts/suppliers/'+correctionCompany._id+'/cutover')).at(-1);assert.equal(ok(await browserHttp('POST','/accounts/suppliers/'+correctionCompany._id+'/cutover',JSON.parse(openingRequest.body))).replayed,true);
   await navigation('/owner/purchases/'+correctionPo._id);await fill('[aria-label="Delivered Correction Product"]','1');await click('Review delivered quantities');await record();assert.equal(ok(await get('/accounts/suppliers/'+correctionCompany._id+'/balance')).balanceMinor,175);assert.equal((await Product.findById(correctionProduct._id)).stockQuantity,4);
   assert.equal(await BusinessTransaction.countDocuments({shopId:shop._id,'source.kind':'PURCHASE_RECEIPT','source.referenceId':oldCorrection._id}),0);
-  await navigation('/owner/reports');await click('View limitations');await wait("document.body.innerText.includes('Report Notes')");const costReport=ok(await get('/accounts/reports?from='+reportDay+'T00:00:00.000Z&to='+new Date(Date.parse(reportDay+'T00:00:00.000Z')+86400000).toISOString()));assert.equal(costReport.profit.status,'UNAVAILABLE');assert.equal(costReport.profit.evidence.costAtSaleSnapshots,false);
-  await verifyMain({stock:13,payable:10000,cash:7000,bank:49000});pass('corrections: owner-reviewed deferred opening, external-payment evidence, immutable replay, later receipt posting, blocked profit and unchanged existing balances');
+  await navigation('/owner/reports');await click('View limitations');await wait("document.body.innerText.includes('Report Notes')");const costReport=ok(await get('/accounts/reports?from='+reportDay+'T00:00:00.000Z&to='+new Date(Date.parse(reportDay+'T00:00:00.000Z')+86400000).toISOString()));assert.equal(costReport.profit.status,'RECORDED');assert.equal(costReport.profit.evidence.costAtSaleSnapshots,true);
+  await verifyMain({stock:13,payable:10000,cash:7000,bank:49000});pass('corrections: owner-reviewed deferred opening, external-payment evidence, immutable replay, later receipt posting, sale-time profit coverage and unchanged existing balances');
   const newSupplier=ok(await browserHttp('POST','/accounts/entities',{key:'new-zero-supplier',name:'New zero supplier',roles:['COMPANY','SUPPLIER']}));
   const coil=ok(await browserHttp('POST','/products/create-product',{name:'3/29 Black Coil',brand:'New Coil',category:category._id,unit:'coil',costPrice:3000,retailPrice:3500,stockQuantity:0,minStockThreshold:0})).product;
   let newPo=ok(await browserHttp('POST','/purchases/',{requestKey:crypto.randomUUID(),supplierId:newSupplier._id,items:[{productId:coil._id,quantity:10,unitCostMinor:300000}]})).purchaseOrder;
@@ -523,13 +525,16 @@ try{
     const accountSelector='[aria-label="Receive into"]';
     await fill(accountSelector,zeroCash._id);
     assert.equal(await evaluate(`document.querySelector('${accountSelector}').value`),String(zeroCash._id));
+    // Let React commit the controlled select update and its debounced preview before
+    // triggering the explicit preview button.
+    await new Promise(resolve=>setTimeout(resolve,300));
     const requestStart=requests.length;
     await click('Preview changes');await wait("!!document.querySelector('[aria-label=\"Server preview\"]')");
     const previewRequest=requests.slice(requestStart).find(r=>r.method==='POST'&&r.path.endsWith('/payments/preview'));
     assert.ok(previewRequest,'Expected an invoice payment preview');
     const previewError=await evaluate("document.querySelector('[aria-label=\"Server preview\"] [role=alert]')?.textContent||''");
     assert.equal(JSON.parse(previewRequest.body).receiptAccountId,String(zeroCash._id),
-      'Selected receipt account must reach payment preview. '+previewError);
+      'Selected receipt account must reach payment preview. '+previewError+' request='+previewRequest.body+' selected='+await evaluate(`document.querySelector('${accountSelector}').value`));
     assert.equal(previewError,'');
     await evaluate("[...document.querySelectorAll('[aria-label=\"Server preview\"] input[type=checkbox]')].forEach(e=>e.click())");
     await evaluate("(()=>{const b=[...document.querySelectorAll('button')].find(e=>e.textContent==='Confirm payment');b.click();b.click();})()");
@@ -570,7 +575,7 @@ try{
 
   const evidence={passed:passed.length,scenarios:passed,verified:{mainProductStock:finalSnapshot.stock,supplierPayableMinor:reconciliation.balanceMinor,cashMinor:ok(await get('/accounts/financial/'+cash._id)).balanceMinor,bankMinor:ok(await get('/accounts/financial/'+bank._id)).balanceMinor,mainSupplierReceipts:finalSnapshot.receipts,mainSupplierSettlements:finalSnapshot.events,mainSupplierStatementEvents:all.pagination.recordCount,customerLedgerEntries:await CustomerLedger.countDocuments()},environment:{database:uri,mongoVersion,node:process.version,frontend:origin,backend:base}};
   await fs.mkdir('tests/artifacts',{recursive:true});await fs.writeFile('tests/artifacts/supplier-phase5a-evidence.json',JSON.stringify(evidence,null,2));console.log(JSON.stringify(evidence,null,2));
-}catch(error){console.error('SUPPLIER INTEGRATION FAILED:',error.stack);if(socket?.readyState===1)try{console.error('ACTUAL UI:',await evaluate('document.body.innerText'));}catch{}console.error('Passed:',passed);process.exitCode=1;}
+}catch(error){console.error('SUPPLIER INTEGRATION FAILED:',error.stack);if(socket?.readyState===1)try{console.error('ACTUAL UI:',await evaluate('document.body.innerText'));}catch{}console.error('Browser errors:',errors);console.error('Passed:',passed);process.exitCode=1;}
 finally{
   if(socket?.readyState===1){try{await send('Browser.close');}catch{}socket.close();}
   if(httpServer){httpServer.closeAllConnections();await new Promise(r=>httpServer.close(r));}if(upstreamServer){upstreamServer.closeAllConnections();await new Promise(r=>upstreamServer.close(r));}

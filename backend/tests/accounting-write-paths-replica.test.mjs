@@ -27,6 +27,11 @@ const {FinancialAccount}=await import('../dist/models/financialAccount.model.js'
 const {BusinessEntity}=await import('../dist/models/businessEntity.model.js');
 const {BusinessBrand,ProductBrandLink}=await import('../dist/models/businessBrand.model.js');
 const {BusinessTransaction}=await import('../dist/models/businessTransaction.model.js');
+const {Category}=await import('../dist/models/category.model.js');
+const {PurchaseOrder}=await import('../dist/models/purchaseOrder.model.js');
+const {GoodsReceipt}=await import('../dist/models/goodsReceipt.model.js');
+const {SupplierSettlement}=await import('../dist/models/supplierSettlement.model.js');
+const {reportProfit,reportAssets}=await import('../dist/utils/financialReports.js');
 import {mongodBinary} from './mongod-binary.mjs';
 const binary=mongodBinary;
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -61,7 +66,7 @@ await test('Phase 2B actual HTTP financial writers with isolated MongoDB transac
         async function http(method,route,body,user=owner){const response=await fetch(`http://127.0.0.1:${server.address().port}/api/v2${route}`,{method,headers:{Authorization:'Bearer '+jwt.sign({_id:user._id},process.env.ACCESS_TOKEN_SECRET),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});return {status:response.status,body:await response.json()};}
         let n=0;
         const key=label=>'http-'+label+'-'+(++n);
-        async function product(){return Product.create({shopId:shop._id,name:'Cable '+(++n),brand:'Wire',slug:'http-cable-'+n,category:new mongoose.Types.ObjectId(),unit:'m',stockQuantity:20,costPrice:10,retailPrice:50,wholesalePrice:45});}
+        async function product(){return Product.create({shopId:shop._id,name:'Cable '+(++n),brand:'Wire',slug:'http-cable-'+n,category:new mongoose.Types.ObjectId(),unit:'m',stockQuantity:20,costPrice:10,averageCostMinor:1000,retailPrice:50,wholesalePrice:45});}
         async function customer(){return Customer.create({shopId:shop._id,name:'Customer '+(++n),phoneNo:String(33000000000+n)});}
         function saleBody(p,extra={}){return {items:[{productId:String(p._id),quantity:2}],saleType:'RETAIL',discountType:'NONE',discountValue:0,paidAmount:100,requestKey:key('sale'),receiptAccountId:String(cash._id),...extra};}
         async function sale(extra={},user=owner){const p=await product();const body=saleBody(p,extra);const result=await http('POST','/orders/create-order',body,user);assert.equal(result.status,201,JSON.stringify(result.body));return {p,body,order:result.body.data};}
@@ -87,8 +92,37 @@ await test('Phase 2B actual HTTP financial writers with isolated MongoDB transac
             try{assert.equal((await http('POST','/orders/create-order',saleBody(p))).status,201);assert.equal(await Order.countDocuments(),before+1);assert.equal(await Order.countDocuments({accountingMode:'LIVE'}),0);}finally{process.env.NODE_ENV='test';}
             assert.equal(invoiceAccountingEnabled(),true);
         });
+        await t.test('approved PKR 10,000 weighted-cost scenario posts real purchases, supplier cash payment, sale and report values',async()=>{
+            assert.equal(await balance(cash),1000000,'isolated opening cash is PKR 10,000');
+            const supplier=await http('POST','/accounts/entities',{key:'weighted-acceptance-supplier',name:'Weighted Acceptance Supplier',roles:['COMPANY','SUPPLIER']});
+            assert.equal(supplier.status,200,JSON.stringify(supplier.body));
+            const preview=await http('GET',`/accounts/suppliers/${supplier.body.data._id}/cutover-preview`);
+            assert.equal(preview.status,200,JSON.stringify(preview.body));
+            const enrolled=await http('POST',`/accounts/suppliers/${supplier.body.data._id}/cutover`,{requestKey:'weighted-acceptance-enroll',confirmation:'CONFIRM SUPPLIER OPENING',reason:'New isolated supplier, zero opening balance',enrollNewSupplier:true,cutoffAt:new Date().toISOString(),openingBalanceMinor:0,otherOpeningMinor:0,reviews:[],evidenceDigest:preview.body.data.evidenceDigest});
+            assert.equal(enrolled.status,200,JSON.stringify(enrolled.body));
+            const category=await http('POST','/categories/create-category',{name:'Weighted Acceptance Category'});assert.equal(category.status,200,JSON.stringify(category.body));
+            const created=await http('POST','/products/create-product',{name:'Weighted Acceptance Bulb',brand:'Test',category:category.body.data.category._id,unit:'piece',costPrice:100,retailPrice:180,wholesalePrice:150,stockQuantity:0,minStockThreshold:0});
+            assert.equal(created.status,201,JSON.stringify(created.body));const item=created.body.data.product;
+            async function receive(quantity,unitCostMinor,tag){
+                let result=await http('POST','/purchases/',{reference:'WA-PO-'+tag,requestKey:'wa-po-'+tag,supplierId:supplier.body.data._id,items:[{productId:item._id,quantity,unitCostMinor}]});assert.equal(result.status,200,JSON.stringify(result.body));
+                let po=result.body.data.purchaseOrder;result=await http('POST',`/purchases/${po._id}/confirm`,{requestKey:'wa-confirm-'+tag,expectedRevision:po.revision});assert.equal(result.status,200,JSON.stringify(result.body));po=result.body.data.purchaseOrder;
+                result=await http('POST',`/purchases/${po._id}/receipts`,{reference:'WA-GR-'+tag,requestKey:'wa-gr-'+tag,expectedRevision:po.revision,items:[{productId:item._id,quantity}]});assert.equal(result.status,200,JSON.stringify(result.body));return result.body.data.receipt;
+            }
+            const first=await receive(10,10000,'one'),second=await receive(10,13000,'two');
+            let current=await Product.findById(item._id);assert.equal(current.stockQuantity,20);assert.equal(current.averageCostMinor,11500);
+            const supplierPayment=await http('POST',`/accounts/suppliers/${supplier.body.data._id}/payments`,{requestKey:'wa-pay-receipts',amountMinor:230000,accountId:String(cash._id),reference:'WA-CASH-PURCHASES',occurredAt:new Date().toISOString(),reason:'Settle both received purchase lots'});
+            assert.equal(supplierPayment.status,200,JSON.stringify(supplierPayment.body));assert.equal(await balance(cash),770000);
+            const sold=await http('POST','/orders/create-order',{items:[{productId:item._id,quantity:5}],saleType:'RETAIL',discountType:'NONE',discountValue:0,paidAmount:900,receiptAccountId:String(cash._id),requestKey:'wa-cash-sale'});
+            assert.equal(sold.status,201,JSON.stringify(sold.body));const savedOrder=await Order.findById(sold.body.data._id).lean();current=await Product.findById(item._id);
+            assert.equal(savedOrder.totalPrice,900);assert.equal(savedOrder.items[0].unitCostMinor,11500);assert.equal(current.stockQuantity,15);assert.equal(await balance(cash),860000);
+            assert.equal(first.totalMinor+second.totalMinor,230000);assert.equal(await GoodsReceipt.countDocuments({_id:{$in:[first._id,second._id]}}),2);
+            assert.equal(await SupplierSettlement.countDocuments({supplierId:supplier.body.data._id,kind:'PAYMENT',amountMinor:230000}),1);
+            const postings=await BusinessTransaction.find({shopId:shop._id,'postings.accountId':cash._id}).lean();assert.ok(postings.some(row=>row.source.kind==='SUPPLIER_PAYMENT'));assert.ok(postings.some(row=>row.source.kind==='INVOICE_RECEIPT'));
+            const report=reportProfit([savedOrder],[],[],90000,0);assert.equal(report.costOfGoodsSoldMinor,57500);assert.equal(report.grossProfitMinor,32500);
+            const inventoryMinor=Math.round(current.stockQuantity*current.averageCostMinor);assert.equal(inventoryMinor,172500);const assets=reportAssets(await balance(cash),0,inventoryMinor,0);assert.equal(assets.status,'RECORDED');assert.equal(assets.totalMinor,1032500);
+        });
         await t.test('OWNER sale creates one initial source, exact cash posting, snapshots and idempotent replay',async()=>{
-            const before=await balance(cash);paid=await sale();assert.equal(await balance(cash),before+10000);
+            const before=await balance(cash);paid=await sale();assert.equal(await balance(cash),before+10000);assert.equal(paid.order.items[0].unitCostMinor,1000);
             const event=await InvoiceAdjustment.findOne({orderId:paid.order._id,kind:'SALE'});assert.equal(event.financial.cashReceivedMinor,10000);assert.equal(String(event.cashRouting.receiptAccountId),String(cash._id));
             assert.equal(paid.order.accountingMode,'INTEGRATION_TEST');assert.equal(paid.order.originalSnapshot.createdByName,owner.username);
             assert.equal((await http('POST','/orders/create-order',paid.body)).status,200);assert.equal((await Product.findById(paid.p._id)).stockQuantity,18);assert.equal(await balance(cash),before+10000);
