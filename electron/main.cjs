@@ -1,0 +1,403 @@
+'use strict';
+
+const {app,BrowserWindow,dialog,session,safeStorage}=require('electron');
+const {fork,spawn,spawnSync}=require('node:child_process');
+const {randomBytes,randomUUID}=require('node:crypto');
+const fs=require('node:fs');
+const fsp=require('node:fs/promises');
+const net=require('node:net');
+const path=require('node:path');
+const {pathToFileURL}=require('node:url');
+const {buildLocalMongoUri,isDedicatedMongoConfig}=require('./runtime.cjs');
+
+app.setName('DigiShop');
+app.setAppUserModelId('com.digishop.desktop');
+const localAppData=process.env.LOCALAPPDATA||path.resolve(app.getPath('appData'),'..','Local');
+const productData=path.join(localAppData,'DigiShop');
+const electronCache=path.join(productData,'ElectronCache');
+app.setPath('cache',electronCache);
+app.commandLine.appendSwitch('disk-cache-dir',path.join(electronCache,'disk'));
+const ownsSingleInstance=app.requestSingleInstanceLock();
+if(!ownsSingleInstance)app.quit();
+
+const isPackaged=app.isPackaged;
+const repoRoot=path.resolve(__dirname,'..');
+const resourcesRoot=process.resourcesPath;
+const backendRoot=isPackaged?path.join(resourcesRoot,'app','backend'):path.join(repoRoot,'backend');
+const frontendRoot=isPackaged?path.join(resourcesRoot,'app','frontend'):path.join(repoRoot,'frontend');
+const backendEntry=path.join(backendRoot,'dist','index.js');
+const frontendDist=path.join(frontendRoot,'dist');
+const appData=path.join(productData,'Data');
+const mongoConfig=process.env.DIGISHOP_MONGO_CONFIG||path.join(productData,'MongoDBDev','config','mongod.cfg');
+const credentialFile=process.env.DIGISHOP_CREDENTIAL_PATH||path.join(productData,'MongoDBDev','config','application-credential.xml');
+const runtimeDirectory=path.join(localAppData,'DigiShopRuntime');
+const runtimeStateFile=path.join(runtimeDirectory,'electron-process.json');
+const secretFile=path.join(productData,'config','desktop-secrets.bin');
+const mongoPort=Number(process.env.DIGISHOP_MONGO_PORT||27018);
+const instanceId=randomUUID();
+
+let mainWindow;
+let backendChild;
+let backendPort;
+let mongoProcess;
+let mongoStartedByThisLaunch=false;
+let runtimeState;
+let quitRequested=false;
+let quitComplete=false;
+let shutdownTask;
+let logStream;
+
+function logStartup(message){
+  try{
+    fs.mkdirSync(runtimeDirectory,{recursive:true});
+    fs.appendFileSync(path.join(runtimeDirectory,'electron-startup.log'),new Date().toISOString()+' '+message+'\n');
+  }catch{}
+}
+
+function runtimePaths(){
+  return {
+    log:path.join(runtimeDirectory,'electron-backend.log'),
+    errorLog:path.join(runtimeDirectory,'electron-backend-error.log'),
+  };
+}
+
+function writeRuntimeState(){
+  const state={
+    version:1,
+    appPid:process.pid,
+    instanceId,
+    startedAt:new Date().toISOString(),
+    backend:backendChild?{pid:backendChild.pid||null,port:backendPort,instanceId}:null,
+    mongo:mongoProcess?{pid:mongoProcess.pid||null,config:mongoConfig,startedByThisLaunch:mongoStartedByThisLaunch}:null,
+  };
+  runtimeState=state;
+  const tmp=runtimeStateFile+'.'+instanceId+'.tmp';
+  fs.writeFileSync(tmp,JSON.stringify(state),{encoding:'utf8',mode:0o600});
+  fs.renameSync(tmp,runtimeStateFile);
+}
+
+function clearRuntimeState(){
+  try{
+    const current=JSON.parse(fs.readFileSync(runtimeStateFile,'utf8'));
+    if(current.instanceId===instanceId)fs.unlinkSync(runtimeStateFile);
+  }catch{}
+}
+
+function powerShellExe(){
+  const candidate=path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+  return fs.existsSync(candidate)?candidate:'powershell.exe';
+}
+
+function readProtectedDbCredential(){
+  logStartup('Reading the current Windows user protected local database credential.');
+  const script=path.join(repoRoot,'scripts','Read-DigiShopLocalCredential.ps1');
+  if(!fs.existsSync(script)||!fs.existsSync(credentialFile)){
+    throw new Error('The protected local database credential is missing. Save the digishopApp credential with scripts\\Save-DigiShopLocalCredential.ps1, then restart DigiShop.');
+  }
+  const result=spawnSync(powerShellExe(),['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,'-CredentialPath',credentialFile],{
+    windowsHide:true,encoding:'utf8',timeout:10000,maxBuffer:64*1024,
+  });
+  if(result.error||result.status!==0)throw new Error('Windows could not decrypt the current user’s protected DigiShop database credential. Sign in as the Windows account that saved it.');
+  let credential;
+  try{credential=JSON.parse(result.stdout);}catch{throw new Error('Windows returned an invalid protected database credential.');}
+  if(credential.username!=='digishopApp'||typeof credential.password!=='string'||!credential.password)throw new Error('The protected database credential is incomplete or has the wrong application identity.');
+  logStartup('Protected local database credential identity verified.');
+  return credential;
+}
+
+function resolveMongoBinary(){
+  const configured=process.env.DIGISHOP_MONGOD_PATH;
+  if(configured&&fs.existsSync(configured))return path.resolve(configured);
+  if(process.platform==='win32'){
+    const where=spawnSync('where.exe',['mongod.exe'],{windowsHide:true,encoding:'utf8',timeout:3000});
+    const located=(where.stdout||'').split(/\r?\n/).map(value=>value.trim()).find(value=>value&&fs.existsSync(value));
+    if(located)return path.resolve(located);
+    const programFiles=process.env.ProgramFiles;
+    if(programFiles){
+      const versions=path.join(programFiles,'MongoDB','Server');
+      try{
+        const dirs=fs.readdirSync(versions,{withFileTypes:true}).filter(entry=>entry.isDirectory()).map(entry=>entry.name).sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}));
+        for(const version of dirs){
+          const candidate=path.join(versions,version,'bin','mongod.exe');
+          if(fs.existsSync(candidate))return candidate;
+        }
+      }catch{}
+    }
+  }
+  throw new Error('MongoDB Community Server binary was not found. Install MongoDB or set DIGISHOP_MONGOD_PATH to mongod.exe.');
+}
+
+function loopbackPortOpen(port,timeout=500){
+  return new Promise(resolve=>{
+    const socket=net.connect({host:'127.0.0.1',port});
+    const finish=value=>{socket.destroy();resolve(value);};
+    socket.setTimeout(timeout,()=>finish(false));
+    socket.once('connect',()=>finish(true));
+    socket.once('error',()=>finish(false));
+  });
+}
+
+async function ensureMongoAvailable(){
+  for(let i=0;i<4;i++){
+    if(await loopbackPortOpen(mongoPort))return {alreadyRunning:true};
+    await new Promise(resolve=>setTimeout(resolve,250));
+  }
+  if(!fs.existsSync(mongoConfig))throw new Error('Dedicated local MongoDB is not running and its config file is missing. Expected '+mongoConfig+'.');
+  let configText;
+  try{configText=fs.readFileSync(mongoConfig,'utf8');}catch{throw new Error('DigiShop cannot read the dedicated MongoDB config file. Check its Windows file permissions.');}
+  if(!isDedicatedMongoConfig(configText,mongoPort))throw new Error('Refusing to start MongoDB: its config must require authentication, bind only to 127.0.0.1, use port '+mongoPort+' and replica set digishop-rs.');
+  const binary=resolveMongoBinary();
+  mongoProcess=spawn(binary,['--config',mongoConfig],{windowsHide:true,detached:true,stdio:'ignore'});
+  mongoStartedByThisLaunch=true;
+  mongoProcess.once('error',()=>{});
+  const exited=new Promise(resolve=>mongoProcess.once('exit',(code,signal)=>resolve({code,signal})));
+  const until=Date.now()+45000;
+  while(Date.now()<until){
+    const outcome=await Promise.race([exited,new Promise(resolve=>setTimeout(()=>resolve(null),250))]);
+    if(outcome)throw new Error('The dedicated MongoDB process stopped during startup. Check its configured MongoDB log; no other MongoDB process was stopped.');
+    if(await loopbackPortOpen(mongoPort)){
+      mongoProcess.unref();
+      return {alreadyRunning:false,pid:mongoProcess.pid};
+    }
+  }
+  try{mongoProcess.kill();}catch{}
+  throw new Error('Timed out waiting for the dedicated MongoDB listener on 127.0.0.1:'+mongoPort+'. Check the configured MongoDB log.');
+}
+
+async function waitForHealth(port,timeoutMs=45000){
+  const endpoint=`http://127.0.0.1:${port}/health/ready`;
+  const end=Date.now()+timeoutMs;
+  while(Date.now()<end){
+    if(backendChild?.exitCode!==null&&backendChild?.exitCode!==undefined)throw new Error('The DigiShop backend stopped during startup. See '+runtimePaths().errorLog+'.');
+    try{
+      const response=await fetch(endpoint,{headers:{'x-digishop-instance':instanceId},signal:AbortSignal.timeout(1200)});
+      if(response.ok){
+        const health=await response.json();
+        if(health.status==='ready'&&health.replicaSet==='digishop-rs'&&health.database==='inventory-store'&&health.instanceId===instanceId)return;
+      }
+    }catch{}
+    await new Promise(resolve=>setTimeout(resolve,250));
+  }
+  throw new Error('DigiShop could not authenticate to a writable PRIMARY in local replica set digishop-rs. Confirm the 127.0.0.1:'+mongoPort+' database and app credential. See '+runtimePaths().errorLog+'.');
+}
+
+function handleBackendOutput(stream,filename){
+  stream.on('data',chunk=>{
+    if(filename===runtimePaths().errorLog&&process.env.DIGISHOP_ELECTRON_VERBOSE==='1')process.stderr.write(chunk);
+    try{fs.appendFileSync(filename,chunk); }catch{}
+  });
+}
+
+async function stopBackend(){
+  const child=backendChild;
+  if(!child||child.exitCode!==null||child.killed)return;
+  await new Promise(resolve=>{
+    let finished=false;
+    const done=()=>{if(finished)return;finished=true;clearTimeout(timer);resolve();};
+    child.once('exit',done);
+    const timer=setTimeout(()=>{
+      try{child.kill();}catch{}
+      done();
+    },7000);
+    timer.unref();
+    try{child.send({type:'shutdown'});}catch{try{child.kill();}catch{}done();}
+  });
+}
+
+async function stopStaleOwnedBackend(){
+  let state;
+  try{state=JSON.parse(await fsp.readFile(runtimeStateFile,'utf8'));}catch{return;}
+  if(!state?.backend?.port||!state?.backend?.instanceId)return;
+  const url=`http://127.0.0.1:${Number(state.backend.port)}/health/ready`;
+  try{
+    const response=await fetch(url,{headers:{'x-digishop-instance':state.backend.instanceId},signal:AbortSignal.timeout(800)});
+    const health=await response.json();
+    if(health.status!=='ready'||health.instanceId!==state.backend.instanceId)return;
+    await fetch(`http://127.0.0.1:${Number(state.backend.port)}/health/shutdown`,{
+      method:'POST',headers:{'x-digishop-instance':state.backend.instanceId},signal:AbortSignal.timeout(800),
+    }).catch(()=>undefined);
+    const end=Date.now()+4000;
+    while(Date.now()<end){if(!await loopbackPortOpen(Number(state.backend.port)))break;await new Promise(resolve=>setTimeout(resolve,100));}
+  }catch{}
+}
+
+async function readOrCreateSigningSecrets(){
+  logStartup('Preparing Windows protected local authentication keys.');
+  await fsp.mkdir(path.dirname(secretFile),{recursive:true});
+  let keys;
+  if(!(await safeStorage.isAsyncEncryptionAvailable()))throw new Error('Windows protected storage is unavailable; DigiShop cannot safely save its local authentication keys.');
+  const rotatedFile=path.join(path.dirname(secretFile),'desktop-secrets-v2.bin');
+  const activeFile=fs.existsSync(rotatedFile)?rotatedFile:secretFile;
+  let rotateExisting=false;
+  try{
+    const encrypted=await fsp.readFile(activeFile);
+    const decrypted=await safeStorage.decryptStringAsync(encrypted);
+    keys=JSON.parse(decrypted.result);
+    if(typeof keys?.access!=='string'||!keys.access||typeof keys?.refresh!=='string'||!keys.refresh)throw new Error('Invalid protected key payload.');
+  }catch(error){
+    if(error.code==='ENOENT'&&activeFile===secretFile)keys=undefined;
+    else if(activeFile===secretFile&&!fs.existsSync(rotatedFile)){
+      logStartup('Existing protected signing key is unreadable; preserving it and preparing a separate DPAPI-protected key generation.');
+      rotateExisting=true;
+      keys=undefined;
+    }else throw new Error('DigiShop’s Windows-protected local signing key could not be decrypted. No existing key file was replaced.');
+  }
+  if(keys)return keys;
+  keys={access:randomBytes(48).toString('hex'),refresh:randomBytes(48).toString('hex')};
+  const encrypted=await safeStorage.encryptStringAsync(JSON.stringify(keys));
+  const destination=rotateExisting?rotatedFile:secretFile;
+  const temp=destination+'.'+instanceId+'.tmp';
+  await fsp.writeFile(temp,encrypted,{mode:0o600,flag:'wx'});
+  await fsp.rename(temp,destination);
+  logStartup('Windows protected local authentication keys are available.');
+  return keys;
+}
+
+async function startBackend(){
+  logStartup('Preparing local production frontend and backend.');
+  if(!fs.existsSync(backendEntry))throw new Error('Compiled DigiShop backend is missing. Run npm run desktop:build.');
+  if(!fs.existsSync(path.join(frontendDist,'index.html')))throw new Error('Built DigiShop frontend is missing. Run npm run desktop:build.');
+  const credential=readProtectedDbCredential();
+  let mongoUri;
+  try{mongoUri=buildLocalMongoUri(credential.username,credential.password,mongoPort);}finally{credential.password=null;}
+  const signing=await readOrCreateSigningSecrets();
+  logStartup('Local backend configuration prepared without external service credentials.');
+  await fsp.mkdir(runtimeDirectory,{recursive:true});
+  const paths=runtimePaths();
+  logStream=fs.createWriteStream(paths.log,{flags:'a'});
+  const errorStream=fs.createWriteStream(paths.errorLog,{flags:'a'});
+  await stopStaleOwnedBackend();
+  logStartup('Checking the dedicated loopback MongoDB instance.');
+  await ensureMongoAvailable();
+  logStartup('Dedicated MongoDB listener is available; starting the owned backend process.');
+  const env={...process.env,
+    NODE_ENV:'production',
+    DOTENV_CONFIG_PATH:path.join(runtimeDirectory,'dotenv-disabled'),
+    DIGISHOP_MODE:'standalone',
+    DIGISHOP_INSTANCE_ID:instanceId,
+    DIGISHOP_DATA_DIR:appData,
+    DIGISHOP_FRONTEND_DIST:frontendDist,
+    MONGO_DB_URI:mongoUri,
+    MONGO_DB_NAME:'inventory-store',
+    MONGO_REPLICA_SET:'digishop-rs',
+    HOST:'127.0.0.1',
+    PORT:'0',
+    ACCESS_TOKEN_SECRET:signing.access,
+    REFRESH_TOKEN_SECRET:signing.refresh,
+    ACCESS_TOKEN_EXPIRY:'15m',
+    REFRESH_TOKEN_EXPIRY:'7d',
+    BUSINESS_ACCOUNTING_ENABLED:'true',
+    BUSINESS_ACCOUNTING_PRODUCTION_ALLOWED:'true',
+  };
+  for(const key of ['OPENAI_API_KEY','CLOUDINARY_CLOUD_NAME','CLOUDINARY_API_KEY','CLOUDINARY_API_SECRET','ADMIN_USERNAME','ADMIN_EMAIL','ADMIN_PASSWORD'])delete env[key];
+  backendChild=fork(backendEntry,[],{
+    cwd:backendRoot,
+    execPath:process.execPath,
+    env:{...env,ELECTRON_RUN_AS_NODE:'1'},
+    stdio:['ignore','pipe','pipe','ipc'],
+    windowsHide:true,
+  });
+  mongoUri=null;
+  env.MONGO_DB_URI='';env.ACCESS_TOKEN_SECRET='';env.REFRESH_TOKEN_SECRET='';
+  signing.access='';signing.refresh='';
+  handleBackendOutput(backendChild.stdout,paths.log);
+  handleBackendOutput(backendChild.stderr,paths.errorLog);
+  const started=await new Promise((resolve,reject)=>{
+    let settled=false;
+    const timer=setTimeout(()=>finish(new Error('Timed out waiting for the DigiShop backend to bind its loopback port. See '+paths.errorLog+'.')),20000);
+    function finish(error,value){if(settled)return;settled=true;clearTimeout(timer);error?reject(error):resolve(value);}
+    backendChild.once('message',message=>{
+      if(message?.type==='ready'&&message.host==='127.0.0.1'&&Number.isInteger(message.port))finish(null,message.port);
+      else if(message?.type==='startup-error')finish(new Error(message.message||'DigiShop backend startup failed.'));
+    });
+    backendChild.once('error',()=>finish(new Error('DigiShop backend process could not start.')));
+    backendChild.once('exit',()=>finish(new Error('DigiShop backend exited before readiness. See '+paths.errorLog+'.')));
+  });
+  backendPort=started;
+  logStartup('Backend process bound to loopback; checking authenticated replica set readiness.');
+  backendChild.on('message',message=>{if(message?.type==='shutdown')quitGracefully();});
+  writeRuntimeState();
+  await waitForHealth(backendPort);
+  logStartup('Authenticated replica set PRIMARY readiness verified.');
+  writeRuntimeState();
+}
+
+function makeWindow(origin){
+  mainWindow=new BrowserWindow({
+    width:1440,height:950,minWidth:900,minHeight:650,show:true,backgroundColor:'#f5f7fa',title:'DigiShop',
+    webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true,devTools:!isPackaged},
+  });
+  const allow=target=>{
+    try{return new URL(target).origin===origin;}catch{return false;}
+  };
+  mainWindow.webContents.on('will-navigate',(event,url)=>{if(!allow(url))event.preventDefault();});
+  mainWindow.webContents.on('will-redirect',(event,url)=>{if(!allow(url))event.preventDefault();});
+  mainWindow.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+  mainWindow.webContents.on('did-fail-load',(_event,code,description,_url,isMainFrame)=>{
+    if(isMainFrame&&code!==-3)dialog.showErrorBox('DigiShop could not load',`${description}\n\nRestart DigiShop. The local backend remains managed by this application.`);
+  });
+  mainWindow.webContents.once('did-finish-load',()=>{
+    try{fs.appendFileSync(path.join(runtimeDirectory,'electron-window.log'),new Date().toISOString()+' renderer loaded; windowVisible='+mainWindow.isVisible()+'; origin='+origin+'\n');}catch{}
+  });
+  mainWindow.on('closed',()=>{mainWindow=null;});
+  session.defaultSession.setPermissionRequestHandler((_webContents,_permission,callback)=>callback(false));
+  session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(details,callback)=>{
+    let target;
+    try{target=new URL(details.url);}catch{return callback({cancel:true});}
+    callback({cancel:target.origin!==origin});
+  });
+  void mainWindow.loadURL(origin).catch(()=>{
+    dialog.showErrorBox('DigiShop could not load','The local application page did not load. The desktop backend will be shut down safely.');
+    quitGracefully();
+  });
+}
+
+async function launch(){
+  if(!ownsSingleInstance)return;
+  logStartup('DigiShop Electron startup began.');
+  await app.whenReady();
+  await startBackend();
+  const origin=`http://127.0.0.1:${backendPort}`;
+  makeWindow(origin);
+  logStartup('Native DigiShop window created.');
+  app.on('second-instance',()=>{
+    if(!mainWindow)return;
+    if(mainWindow.isMinimized())mainWindow.restore();
+    mainWindow.show();mainWindow.focus();
+  });
+  app.on('window-all-closed',()=>app.quit());
+}
+
+function quitGracefully(){
+  if(quitComplete)return;
+  if(shutdownTask)return;
+  quitRequested=true;
+  shutdownTask=(async()=>{
+    await stopBackend();
+    clearRuntimeState();
+    if(logStream){await new Promise(resolve=>logStream.end(resolve));logStream=null;}
+    quitComplete=true;
+    app.quit();
+  })().catch(error=>{
+    dialog.showErrorBox('DigiShop shutdown issue','The backend did not stop cleanly. The owned backend process has been terminated; review '+runtimePaths().errorLog+'.');
+    try{if(backendChild&&!backendChild.killed)backendChild.kill();}catch{}
+    clearRuntimeState();quitComplete=true;app.quit();
+  });
+}
+
+if(ownsSingleInstance){
+  app.on('before-quit',event=>{if(!quitComplete){event.preventDefault();quitGracefully();}});
+  app.on('second-instance',()=>{if(mainWindow){if(mainWindow.isMinimized())mainWindow.restore();mainWindow.show();mainWindow.focus();}});
+  app.whenReady().then(()=>launch()).catch(error=>{
+    const message=error instanceof Error?error.message:'Unknown startup failure.';
+    logStartup('Startup failed: '+message);
+    dialog.showErrorBox('DigiShop could not start',`${message}\n\nExisting MongoDB services and other processes were not stopped. Runtime logs: ${runtimeDirectory}`);
+    quitGracefully();
+  });
+}
+
+process.on('uncaughtException',()=>{
+  logStartup('An unexpected Electron main-process exception occurred.');
+  try{dialog.showErrorBox('DigiShop error','DigiShop encountered an unexpected error. Its backend will be shut down safely.');}catch{}
+  quitGracefully();
+});

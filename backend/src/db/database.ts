@@ -13,7 +13,8 @@ export const connectDB = async () => {
         if (!uri.pathname || uri.pathname === '/') uri.pathname = `/${encodeURIComponent(configuredDatabase)}`;
         await mongoose.connect(uri.toString());
     } catch (error) {
-        console.error('database cannot be connected', error);
+        if(process.env.DIGISHOP_MODE==='standalone')console.error('database cannot be connected in standalone mode');
+        else console.error('database cannot be connected', error);
         throw error;
     }
 };

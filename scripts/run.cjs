@@ -19,6 +19,7 @@ const testEnv={NODE_ENV:'test',DOTENV_CONFIG_PATH:path.join(root,'.migration-loc
 async function main(){switch(process.argv[2]){
  case 'install':await run('frontend','ci');await run('backend','ci');break;
  case 'build':await run('frontend','build');await run('backend','build');break;
+ case 'desktop:build':await run('frontend','build',{VITE_API_BASE_URL:'/api/v2',VITE_DIGISHOP_MODE:'standalone'});await run('backend','build');break;
  case 'test':await run('frontend','test',testEnv);await run('backend','test',testEnv);break;
  case 'dev:frontend':await run('frontend','dev',frontendEnv);break;
  case 'dev:backend':await run('backend','dev',backendEnv);break;

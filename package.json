@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "description": "DigiShop frontend and backend monorepo",
+  "main": "electron/main.cjs",
   "engines": {
     "node": ">=22.12.0",
     "npm": ">=10"
@@ -11,8 +12,15 @@
     "dev": "node scripts/run.cjs dev",
     "dev:frontend": "node scripts/run.cjs dev:frontend",
     "dev:backend": "node scripts/run.cjs dev:backend",
+    "desktop:build": "node scripts/run.cjs desktop:build",
+    "desktop:dev": "npm run desktop:build && electron .",
+    "desktop:start": "electron .",
+    "test:desktop": "node --test electron/runtime.test.cjs",
     "build": "node scripts/run.cjs build",
     "test": "node scripts/run.cjs test",
     "install": "node scripts/run.cjs install"
+  },
+  "devDependencies": {
+    "electron": "45.8.2"
   }
 }
