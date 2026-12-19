@@ -5,6 +5,8 @@ import mongoose from 'mongoose';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import type {Server} from 'node:http';
+import {startBackupScheduler,stopBackupScheduler,waitForBackupIdle} from './utils/backupService.js';
+import {isStandaloneMode} from './utils/standaloneMode.js';
 
 let activeServer:Server|undefined;
 let shutdownPromise:Promise<void>|undefined;
@@ -12,6 +14,8 @@ let shutdownPromise:Promise<void>|undefined;
 export async function shutdownServer():Promise<void>{
     if(shutdownPromise)return shutdownPromise;
     shutdownPromise=(async()=>{
+        stopBackupScheduler();
+        await waitForBackupIdle();
         const server=activeServer;
         if(server?.listening){
             await new Promise<void>(resolve=>{
@@ -43,6 +47,7 @@ export async function startServer():Promise<Server>{
     const address=server.address();
     const actualPort=typeof address==='object'&&address?address.port:port;
     console.log(`DigiShop backend listening on ${host}:${actualPort}`);
+    if(isStandaloneMode())startBackupScheduler();
     if(process.send)process.send({type:'ready',host,port:actualPort});
     return server;
 }

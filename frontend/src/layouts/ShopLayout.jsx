@@ -22,6 +22,7 @@ const links = {
     ["quotations", "Quotations"],
     ["staff", "Cashiers"],
     ["ai", "AI Assistant"],
+    ...(isStandaloneMode ? [["backups", "Backups and recovery"]] : []),
   ],
   CASHIER: [
     ["pos", "POS"],

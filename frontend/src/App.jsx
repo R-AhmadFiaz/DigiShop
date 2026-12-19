@@ -32,6 +32,7 @@ import SupplierDetails from './pages/owner/SupplierDetails';
 import SupplierPaymentPage from './pages/owner/SupplierPaymentPage';
 import SupplierTransactionsPage from './pages/owner/SupplierTransactionsPage';
 import CustomerServices from './pages/owner/CustomerServices';
+import Backups from './pages/owner/Backups';
 import { isStandaloneMode } from './standaloneMode';
 function Guard({ role }) {
   const { user } = useAuth();
@@ -90,6 +91,7 @@ export default function App() {
           <Route path="partners" element={<Partners />} />
           <Route path="existing-setup" element={<ExistingSetup />} />
           <Route path="reports" element={<FinancialReports />} />
+          {isStandaloneMode && <Route path="backups" element={<Backups />} />}
           <Route path="purchases/:purchaseId" element={<PurchaseDetails />} />
           <Route path="accounts/suppliers/pay" element={<SupplierPaymentPage />} />
           <Route path="accounts/suppliers/transactions" element={<SupplierTransactionsPage />} />

@@ -23,3 +23,10 @@ coverage/
 **/MongoDBDev/
 **/DigiShopRuntime/
 **/backups/
+**/BackupWork/
+**/backup-settings.json
+*.dgbak
+*.dgbak.partial
+*.bson
+*.wt
+WiredTiger*

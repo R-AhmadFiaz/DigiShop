@@ -14,6 +14,8 @@ import { adminRouter } from "./routes/admin.route.js";
 import {businessAccountsRouter} from './routes/businessAccounts.route.js';
 import {purchaseRouter} from './routes/purchase.route.js';
 import {imageRouter} from './routes/image.route.js';
+import {backupRouter} from './routes/backup.route.js';
+import {beginBusinessMutation,endBusinessMutation,isBackupRunning} from './utils/backupService.js';
 import mongoose from 'mongoose';
 import path from 'node:path';
 import {existsSync} from 'node:fs';
@@ -58,16 +60,27 @@ app.post('/health/shutdown',(req,res)=>{
     process.send?.({type:'shutdown'});
 });
 
+app.use('/api/v2',(req,res,next)=>{
+    if(!isStandaloneMode())return next();
+    if(!req.path.startsWith('/backups')&&!['GET','HEAD','OPTIONS'].includes(req.method)){
+        if(isBackupRunning()||!beginBusinessMutation())return next(new apiError(503,'A DigiShop backup or restore is in progress. Wait briefly and retry.'));
+        let released=false;let closeGrace:NodeJS.Timeout|undefined;const release=()=>{if(released)return;released=true;if(closeGrace)clearTimeout(closeGrace);endBusinessMutation();};
+        res.once('finish',release);res.once('close',()=>{if(!res.writableFinished){closeGrace=setTimeout(release,60_000);closeGrace.unref();}});
+    }
+    next();
+});
+
 app.use('/api/v2/users', userRouter)
 app.use('/api/v2/categories', categoryRouter)
 app.use('/api/v2/products', productRouter)
 app.use('/api/v2/orders', orderRouter)
 app.use('/api/v2/customers', customerRouter)
 app.use('/api/v2/ai', aiRouter)
-app.use('/api/v2/admin', adminRouter)
+if(!isStandaloneMode())app.use('/api/v2/admin', adminRouter)
 app.use('/api/v2/accounts', businessAccountsRouter)
 app.use('/api/v2/purchases', purchaseRouter)
 app.use('/api/v2/images', imageRouter)
+if(isStandaloneMode())app.use('/api/v2/backups', backupRouter)
 
 const frontendDist=process.env.DIGISHOP_FRONTEND_DIST;
 if(frontendDist&&existsSync(path.join(frontendDist,'index.html'))){

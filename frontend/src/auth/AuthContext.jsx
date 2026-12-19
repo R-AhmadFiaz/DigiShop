@@ -7,27 +7,9 @@ import {
   SHOP_DEACTIVATED_MESSAGE,
 } from "../api/client";
 import { isStandaloneMode } from '../standaloneMode';
+import { homeForRole, safeUser } from './standaloneAccess';
 const AuthContext = createContext(null);
-export const homeFor = (role) =>
-  ({ OWNER: "/owner", CASHIER: "/cashier/pos", ADMIN: "/admin/shops" })[role] ||
-  "/login";
-function safeUser(user, session = user) {
-  if (!user || !["OWNER", "CASHIER", "ADMIN"].includes(user.role)) return null;
-  return {
-    _id: user._id,
-    username: user.username,
-    email: user.email,
-    avatar: user.avatar,
-    role: user.role,
-    ...(user.role !== "ADMIN"
-      ? Object.fromEntries(
-          ["shopName", "shopAddress", "shopContactNo"]
-            .filter((field) => typeof session?.[field] === "string")
-            .map((field) => [field, session[field]]),
-        )
-      : {}),
-  };
-}
+export const homeFor = (role) => homeForRole(role, isStandaloneMode);
 // Cashier sessions do not return expiry. This existing, role-safe read is
 // subscription-protected; never probe by creating a sale or changing data.
 async function checkCashierSubscription(data) {
@@ -57,7 +39,7 @@ export function AuthProvider({ children }) {
         if (!alive) return;
         await checkCashierSubscription(data);
         if (alive) {
-          setUser(safeUser(data.user, data));
+          setUser(safeUser(data.user, data, isStandaloneMode));
           setShopActive(data.shopActive !== false);
           setSubscriptionExpiry(data.subscriptionExpiry ?? null);
         }
@@ -83,7 +65,7 @@ export function AuthProvider({ children }) {
     });
     setSubscriptionBlocked(false);
     await checkCashierSubscription(data);
-    setUser(safeUser(data.user, data));
+    setUser(safeUser(data.user, data, isStandaloneMode));
     setShopActive(data.shopActive !== false);
     setSubscriptionExpiry(data.subscriptionExpiry ?? null);
     setError("");
@@ -94,7 +76,7 @@ export function AuthProvider({ children }) {
       body,
       auth: false,
     });
-    setUser(safeUser(data));
+    setUser(safeUser(data, data, isStandaloneMode));
     setShopActive(true);
     setSubscriptionExpiry(null);
     setSubscriptionBlocked(false);
@@ -108,7 +90,7 @@ export function AuthProvider({ children }) {
     setSubscriptionBlocked(false);
   };
   const updateSession = (data) => {
-    setUser(safeUser(data.user, data));
+    setUser(safeUser(data.user, data, isStandaloneMode));
     setShopActive(data.shopActive !== false);
     setSubscriptionExpiry(data.subscriptionExpiry ?? null);
   };

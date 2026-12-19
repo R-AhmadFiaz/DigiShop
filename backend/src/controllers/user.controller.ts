@@ -26,6 +26,12 @@ const withAvatarCleanup = (handler: Parameters<typeof asyncHandler>[0]) =>
         }
     })
 
+const assertStandaloneRoleAllowed = (user: Pick<IUser, 'role'>) => {
+    if (isStandaloneMode() && user.role === 'ADMIN') {
+        throw new apiError(403, 'Platform administrator accounts are unavailable in standalone DigiShop. Sign in with the shop owner account.')
+    }
+}
+
 export const refreshAccessToken = asyncHandler( async (req: Request, res: Response, next: NextFunction) => {
 
 
@@ -53,6 +59,8 @@ export const refreshAccessToken = asyncHandler( async (req: Request, res: Respon
         if (!user) {
             throw new apiError(400, 'Cant find user to refresh access token')
         }
+
+        assertStandaloneRoleAllowed(user)
 
         if (incommingRefreshToken !== user.refreshToken) {
             throw new apiError(401, 'Token is expired')
@@ -359,6 +367,8 @@ export const loginUser = asyncHandler( async(req: Request, res: Response, next: 
 
     }
 
+    assertStandaloneRoleAllowed(isUserFound)
+
     const {accessToken, refreshToken} = await generateAccessAndRefreshToken(isUserFound)
 
     if(!accessToken || !refreshToken) throw new apiError(500, 'Cant assign tokens')
@@ -430,6 +440,7 @@ export const loggedOutUser = asyncHandler( async(req: Request, res: Response, ne
 })
 
 export const currentUser = asyncHandler(async(req: Request, res: Response, next: NextFunction) => {
+    assertStandaloneRoleAllowed(req.user)
     return res.status(200)
     .json(
 

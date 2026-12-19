@@ -54,6 +54,16 @@ function logStartup(message){
   }catch{}
 }
 
+function logRendererDiagnostic(message){
+  try{fs.appendFileSync(path.join(runtimeDirectory,'electron-window.log'),new Date().toISOString()+' '+message+'\n');}catch{}
+}
+
+function safeRendererError(value){
+  return String(value||'').replace(/mongodb(?:\+srv)?:\/\/[^\s"']+/gi,'[database-uri-redacted]')
+    .replace(/(authorization|bearer|password|token|secret)(\s*[:=]\s*)[^\s,;"']+/gi,'$1$2[redacted]')
+    .replace(/[?&](?:token|password|secret|key)=[^&\s]+/gi,'?[redacted]').slice(0,1200);
+}
+
 function runtimePaths(){
   return {
     log:path.join(runtimeDirectory,'electron-backend.log'),
@@ -334,11 +344,39 @@ function makeWindow(origin){
   mainWindow.webContents.on('will-redirect',(event,url)=>{if(!allow(url))event.preventDefault();});
   mainWindow.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   mainWindow.webContents.on('did-fail-load',(_event,code,description,_url,isMainFrame)=>{
+    logRendererDiagnostic(`did-fail-load mainFrame=${isMainFrame} code=${code} description=${safeRendererError(description)}`);
     if(isMainFrame&&code!==-3)dialog.showErrorBox('DigiShop could not load',`${description}\n\nRestart DigiShop. The local backend remains managed by this application.`);
   });
-  mainWindow.webContents.once('did-finish-load',()=>{
-    try{fs.appendFileSync(path.join(runtimeDirectory,'electron-window.log'),new Date().toISOString()+' renderer loaded; windowVisible='+mainWindow.isVisible()+'; origin='+origin+'\n');}catch{}
+  mainWindow.webContents.on('console-message',details=>{
+    if(details?.level==='error'||details?.level===3)logRendererDiagnostic(`renderer-console level=${details.level} source=${safeRendererError(details.sourceId)} line=${details.lineNumber} message=${safeRendererError(details.message)}`);
   });
+  mainWindow.webContents.on('render-process-gone',(_event,details)=>{
+    logRendererDiagnostic(`renderer-process-gone reason=${safeRendererError(details?.reason)} exitCode=${details?.exitCode}`);
+  });
+  mainWindow.webContents.on('did-finish-load',async()=>{
+    try{
+      const state=await mainWindow.webContents.executeJavaScript(`({title:document.title,path:location.pathname,rootChildren:document.getElementById('root')?.childElementCount??-1,rootTextLength:document.getElementById('root')?.innerText?.length??-1,scriptCount:[...document.scripts].length})`);
+      logRendererDiagnostic(`renderer-loaded title=${safeRendererError(state.title)} path=${safeRendererError(state.path)} rootChildren=${state.rootChildren} rootTextLength=${state.rootTextLength} scripts=${state.scriptCount}`);
+    }catch(error){logRendererDiagnostic(`renderer-inspection-failed ${safeRendererError(error?.message)}`);}
+    const diagnosticWindow=mainWindow;
+    setTimeout(async()=>{
+      if(!diagnosticWindow||diagnosticWindow.isDestroyed())return;
+      try{
+        const state=await diagnosticWindow.webContents.executeJavaScript(`({path:location.pathname,rootChildren:document.getElementById('root')?.childElementCount??-1,rootTextLength:document.getElementById('root')?.innerText?.length??-1,headings:document.querySelectorAll('#root h1').length,forms:document.querySelectorAll('#root form').length,bodyWidth:document.body.scrollWidth,bodyHeight:document.body.scrollHeight,bodyBackground:getComputedStyle(document.body).backgroundColor})`);
+        logRendererDiagnostic(`renderer-settled path=${safeRendererError(state.path)} rootChildren=${state.rootChildren} rootTextLength=${state.rootTextLength} body=${state.bodyWidth}x${state.bodyHeight}`);
+        logRendererDiagnostic(`renderer-view headings=${state.headings} forms=${state.forms} bodyBackground=${safeRendererError(state.bodyBackground)}`);
+      }catch(error){logRendererDiagnostic(`renderer-settled-inspection-failed ${safeRendererError(error?.message)}`);}
+    },1800).unref?.();
+  });
+  session.defaultSession.webRequest.onErrorOccurred({urls:[origin+'/*']},details=>{
+    logRendererDiagnostic(`resource-load-failed type=${details.resourceType} method=${details.method} path=${safeRendererError(new URL(details.url).pathname)} error=${safeRendererError(details.error)}`);
+  });
+  session.defaultSession.webRequest.onCompleted({urls:[origin+'/*']},details=>{
+    if(details.resourceType==='xhr'||details.resourceType==='fetch'||details.statusCode>=400){
+      logRendererDiagnostic(`resource-completed type=${details.resourceType} method=${details.method} status=${details.statusCode} path=${safeRendererError(new URL(details.url).pathname)}`);
+    }
+  });
+  mainWindow.webContents.once('did-finish-load',()=>logRendererDiagnostic('renderer-finish-load windowVisible='+mainWindow.isVisible()+' origin='+origin));
   mainWindow.on('closed',()=>{mainWindow=null;});
   session.defaultSession.setPermissionRequestHandler((_webContents,_permission,callback)=>callback(false));
   session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(details,callback)=>{
