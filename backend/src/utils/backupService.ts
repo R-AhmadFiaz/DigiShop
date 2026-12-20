@@ -10,7 +10,7 @@ import {decryptBackupFile,encryptBackupFile} from './backupCrypto.js';
 const databaseName='inventory-store';
 const replicaSet='digishop-rs';
 const localAppData=process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData','Local');
-const appRoot=path.join(localAppData,'DigiShop');
+const appRoot=process.env.DIGISHOP_APP_DATA_ROOT?path.resolve(process.env.DIGISHOP_APP_DATA_ROOT):path.join(localAppData,'DigiShop');
 const configRoot=path.join(appRoot,'config');
 const workRoot=path.join(appRoot,'BackupWork');
 const settingsFile=path.join(configRoot,'backup-settings.json');

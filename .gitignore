@@ -30,3 +30,5 @@ coverage/
 *.bson
 *.wt
 WiredTiger*
+/build-resources/
+/release/

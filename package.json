@@ -15,12 +15,66 @@
     "desktop:build": "node scripts/run.cjs desktop:build",
     "desktop:dev": "npm run desktop:build && electron .",
     "desktop:start": "electron .",
+    "desktop:installer": "node scripts/build-installer.cjs",
     "test:desktop": "node --test electron/runtime.test.cjs",
     "build": "node scripts/run.cjs build",
     "test": "node scripts/run.cjs test",
     "install": "node scripts/run.cjs install"
   },
   "devDependencies": {
-    "electron": "45.8.2"
+    "electron": "45.8.2",
+    "electron-builder": "26.18.1"
+  },
+  "build": {
+    "appId": "com.digishop.desktop",
+    "productName": "DigiShop",
+    "asar": true,
+    "asarUnpack": [
+      "backend/**",
+      "frontend/dist/**",
+      "scripts/**"
+    ],
+    "directories": {
+      "output": "release",
+      "buildResources": "build-resources"
+    },
+    "files": [
+      "package.json",
+      "electron/**",
+      "backend/package.json",
+      "backend/dist/**",
+      "backend/node_modules/**",
+      "frontend/dist/**",
+      "scripts/Read-DigiShopLocalCredential.ps1",
+      "scripts/Read-DigiShopBackupCredential.ps1",
+      "scripts/Read-DigiShopBackupRecoveryKey.ps1",
+      "scripts/Read-DigiShopProtectedCredential.ps1",
+      "scripts/Test-DigiShopOwnedMongoProcess.ps1",
+      "scripts/Save-DigiShopInstallerCredentials.ps1",
+      "!**/*.map",
+      "!**/tests/**",
+      "!**/.env*"
+    ],
+    "extraResources": [
+      { "from": "build-resources/mongodb/server", "to": "mongodb/server" },
+      { "from": "build-resources/mongodb/tools", "to": "mongodb/tools" },
+      { "from": "build-resources/mongodb/redistribution-manifest.json", "to": "mongodb/redistribution-manifest.json" }
+    ],
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "artifactName": "DigiShop-Setup.${ext}"
+    },
+    "nsis": {
+      "include": "scripts/DigiShopInstaller.nsh",
+      "oneClick": false,
+      "perMachine": true,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": false,
+      "shortcutName": "DigiShop"
+    }
   }
 }
